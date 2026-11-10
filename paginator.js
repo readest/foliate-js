@@ -5110,7 +5110,7 @@ export class Paginator extends HTMLElement {
         for (let index, tried; count === this.#goToCount
             && (index = this.#prevToPreload()) != null && index !== tried;) {
             tried = index
-            await this.#loadAdjacentSection(index, true, count)
+            await this.#loadAdjacentSection(index, { keepPage: true, count })
         }
     }
     #afterScroll(reason) {
@@ -5303,7 +5303,7 @@ export class Paginator extends HTMLElement {
                 if (firstIndex != null) {
                     const prevIdx = this.#adjacentIndex(-1, firstIndex)
                     if (prevIdx != null && this.#isSameDirection(prevIdx)) {
-                        await this.#loadAdjacentSection(prevIdx)
+                        await this.#loadAdjacentSection(prevIdx, { needed: true })
                     }
                 }
             }
@@ -5327,14 +5327,20 @@ export class Paginator extends HTMLElement {
             { reanchor: !this.scrolled })
         this.#fillPromise.then(() => { this.#stabilizing = false })
     }
-    // Load an adjacent section without changing primary index. `keepPage`:
-    // paginated, a section before the views loaded that goes in without
-    // moving the page in view (#preloadPrev), for the jump `count`.
-    #loadAdjacentSection(index, keepPage = false, count = this.#goToCount) {
+    // Load an adjacent section without changing primary index. A preload
+    // starts once the frame on screen is painted, and lets input in between
+    // preparing the section and building its view: where nothing a load
+    // awaits yields to the event loop (Readest Lite), the host's content
+    // transforms and the document build run as one task, up to a second on a
+    // Kindle, and the page turn that started it waited for it to paint. A
+    // section the reader's position needs (`needed`) loads right away.
+    // `keepPage`: paginated, a section before the views loaded that goes in
+    // without moving the page in view (#preloadPrev), for the jump `count`.
+    #loadAdjacentSection(index, options) {
         if (this.#views.has(index) || !this.#canGoToIndex(index)) return Promise.resolve()
         const loading = this.#loadingSections
         loading.push(index)
-        return this.#loadAdjacent(index, keepPage, count)
+        return this.#loadAdjacent(index, options)
             .finally(() => loading.splice(loading.indexOf(index), 1))
     }
     // The fill a turn past the loaded views waits for, as it can be loading
@@ -5349,7 +5355,12 @@ export class Paginator extends HTMLElement {
         // starts as it ends (#preloadNext), or that runs on past it
         return dir < 0 ? this.#fillPromise?.then(() => this.#prevPreloading) : this.#fillPromise
     }
-    async #loadAdjacent(index, keepPage, count) {
+    async #loadAdjacent(index,
+        { needed = false, keepPage = false, count = this.#goToCount } = {}) {
+        if (!needed) {
+            await yieldToFrame()
+            if (this.#views.has(index)) return
+        }
         const unit = this.#units[index]
         if (unit?.count > 1) await this.#splitSection(unit.spine)
         const section = this.sections[index]
@@ -5358,6 +5369,10 @@ export class Paginator extends HTMLElement {
         try {
             const src = await section.load()
             const data = await section.loadContent?.()
+            if (!needed) {
+                await yieldToFrame()
+                if (this.#views.has(index)) return
+            }
             // Between turns: a turn or a drag moves the page from where it was
             if (keepPage) await this.#whenIdle()
             // A jump while the section loaded can leave it apart from the
@@ -5710,7 +5725,7 @@ export class Paginator extends HTMLElement {
                 if (firstIndex == null) return
                 const prevIdx = this.#adjacentIndex(-1, firstIndex)
                 if (prevIdx != null && this.#isSameDirection(prevIdx))
-                    await this.#loadAdjacentSection(prevIdx)
+                    await this.#loadAdjacentSection(prevIdx, { needed: true })
             }
             if (!this.scrolled) await loadPrev()
             if (count !== this.#goToCount) return
