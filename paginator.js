@@ -2195,6 +2195,9 @@ export class Paginator extends HTMLElement {
     #turnLoading = false // that turn waits for a section to load
     #keptTurn = null
     #jump = null // a jump still loading: a turn asked for meanwhile goes from where it lands
+    #turn = 0 // counts page turns: the latest one holds #locked
+    #turnAt = 0 // when the latest turn started
+    #turnShown = false // the page the latest turn scrolled to is on screen
     #pagePreview = null
     #cancelPagePreview = null
     #styles
@@ -4764,8 +4767,13 @@ export class Paginator extends HTMLElement {
                 this.#replaceBackground()
                 this.#relocatedAt = this.containerPosition
                 this.#turnRelocate = reason
+                const turn = this.#turn
+                requestAnimationFrame(() => {
+                    if (turn === this.#turn) this.#turnShown = true
+                })
                 await yieldToFrame()
-                this.#flushRelocate()
+                // A turn that came in since sends its own relocate
+                if (turn === this.#turn) this.#flushRelocate()
                 return
             }
             this.#afterScroll(reason)
@@ -5901,32 +5909,44 @@ export class Paginator extends HTMLElement {
         }
         return index
     }
-    async #turnPage(dir, distance) {
+    // A tap or key (`discrete`) may turn again once the page the last turn
+    // scrolled to is on screen, at most every 100 ms, rather than be dropped
+    // while that turn waits a frame to send its relocate: a few hundred ms on
+    // a Kindle. A relocate the last turn has not sent yet is dropped. A wheel
+    // turn waits for the lock.
+    async #turnPage(dir, distance, { discrete = false } = {}) {
         this.#lastTurn = performance.now()
         if (this.#pagePreview) await this.#pagePreview
         if (this.#locked) {
             // A turn asked for while one waits for a section to load goes once
             // that one lands. Only the last one asked for is kept, so a held
             // key stops within a page of its release (readest#8950).
-            if (!this.#turnLoading) return
-            this.#keptTurn = [dir, distance]
-            return this.#turns
+            if (this.#turnLoading) {
+                this.#keptTurn = [dir, distance]
+                return this.#turns
+            }
+            if (!discrete || !this.#turnShown
+                || performance.now() - this.#turnAt < 100) return
+            this.#turnRelocate = null
         }
         this.#turns = this.#takeTurns(dir, distance)
         return this.#turns
     }
     async #takeTurns(...turn) {
         this.#locked = true
+        let overtaken = false
         try {
             while (this.#jump) await this.#whileLoading(this.#jump.catch(() => {}))
             turn = this.#keptTurn ?? turn
             do {
                 this.#keptTurn = null
-                await this.#takeTurn(...turn)
-                turn = this.#keptTurn
+                const taken = await this.#takeTurn(...turn)
+                // A tap took a turn after this one, and holds the lock
+                overtaken = taken !== this.#turn
+                turn = !overtaken && this.#keptTurn
             } while (turn)
         } finally {
-            this.#locked = false
+            if (!overtaken) this.#locked = false
         }
     }
     // Presses made meanwhile are kept (#turnPage)
@@ -5940,6 +5960,9 @@ export class Paginator extends HTMLElement {
     }
     async #takeTurn(dir, distance) {
         this.#waitingSwipe = null
+        const turn = ++this.#turn
+        this.#turnAt = performance.now()
+        this.#turnShown = false
         const prev = dir === -1
         // A section loaded before the page is blank until it renders: wait
         // for it rather than turn onto that blank page
@@ -5981,9 +6004,10 @@ export class Paginator extends HTMLElement {
             await this.#whileLoading(this.#adjacentUnit(dir, edgeIndex)
                 .then(index => this.#goTo({ index, anchor: prev ? () => 1 : () => 0 })))
         }
+        return turn
     }
-    async prev(distance) {
-        return await this.#turnPage(-1, distance)
+    async prev(distance, options) {
+        return await this.#turnPage(-1, distance, options)
     }
     // Stable within one layout, including when loaded views are prepended.
     // A preview never calls #afterScroll: reading progress/history stay put.
@@ -6008,6 +6032,7 @@ export class Paginator extends HTMLElement {
         let release
         this.#pagePreview = new Promise(resolve => { release = resolve })
         this.#locked = true
+        this.#turnShown = false
         const position = this.containerPosition
         let restored = false
         let cancelled = false
@@ -6048,8 +6073,8 @@ export class Paginator extends HTMLElement {
             release()
         }
     }
-    async next(distance) {
-        return await this.#turnPage(1, distance)
+    async next(distance, options) {
+        return await this.#turnPage(1, distance, options)
     }
     async pan(dx, dy) {
         if (this.#locked) return
