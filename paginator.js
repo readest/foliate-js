@@ -2262,9 +2262,11 @@ export class Paginator extends HTMLElement {
     #fillPromise = null // tracks in-progress #fillVisibleArea for awaiting
     #loadingSections = [] // the sections #loadAdjacentSection is loading
     #lastTurn = -Infinity // when the last page turn or preview started
-    #turnWaiting = false // a page turn waits for #fillPromise
+    #turnsWaiting = 0 // page turns waiting for #fillPromise
     #hurry = null // resolves when a page turn starts waiting for #fillPromise
     #wakeIdle = null
+    #loadSettled = null // resolves when the next adjacent section load settles
+    #settleLoad = null
     #stabilizing = false // true while #display is stabilizing layout
     #rendered = false // true after first #display completes
     #lastLayout = null // cached layout from the last #beforeRender call
@@ -5349,7 +5351,7 @@ export class Paginator extends HTMLElement {
     // for the load.
     async #whenFreeToLoad() {
         await yieldToFrame()
-        for (let left; !this.#turnWaiting && (this.#pagePreview
+        for (let left; !this.#turnsWaiting && (this.#pagePreview
             || (left = this.#lastTurn + TURN_IDLE_MS - performance.now()) > 0);) {
             this.#hurry ??= new Promise(resolve => { this.#wakeIdle = resolve })
             await Promise.race([this.#pagePreview ?? wait(left), this.#hurry])
@@ -5366,13 +5368,21 @@ export class Paginator extends HTMLElement {
     // TURN_IDLE_MS. A section the reader's position needs (`needed`) loads
     // right away. `keepPage`: paginated, a section before the views loaded
     // that goes in without moving the page in view (#preloadPrev), for the
-    // jump `count`.
+    // jump `count`. A page turn waiting for the loads tries again as each
+    // one settles.
     #loadAdjacentSection(index, options) {
         if (this.#views.has(index) || !this.#canGoToIndex(index)) return Promise.resolve()
         const loading = this.#loadingSections
         loading.push(index)
-        return this.#loadAdjacent(index, options)
-            .finally(() => loading.splice(loading.indexOf(index), 1))
+        return this.#loadAdjacent(index, options).finally(() => {
+            loading.splice(loading.indexOf(index), 1)
+            // Not while another load of the section runs: this one can have
+            // left the section to it, whose view hasn't rendered yet
+            if (loading.includes(index)) return
+            const settle = this.#settleLoad
+            this.#loadSettled = this.#settleLoad = null
+            settle?.()
+        })
     }
     // The fill a turn past the loaded views waits for, as it can be loading
     // the section the turn heads into. None while it loads a section on the
@@ -5979,22 +5989,34 @@ export class Paginator extends HTMLElement {
         }
         const scroll = () => prev ? this.#scrollPrev(distance) : this.#scrollNext(distance)
         let shouldGo = await scroll()
-        // Wait for any in-progress background pre-loading to complete —
-        // it may already be loading the section we need: once it is in,
-        // the turn goes onto its page rather than past it. A load held back
-        // for the page turns goes on now. Not while a finger rests on the
-        // page, which the loads before it wait out.
+        // Not while a finger rests on the page, which the loads before it
+        // wait out.
         const fill = shouldGo && !this.#busy && this.#fillToWaitFor(dir)
         if (fill) {
-            this.#turnWaiting = true
+            // Wait for in-progress background loading: it may already be
+            // loading the section we need, and once it is in, the turn goes
+            // onto its page rather than past it; a load held back for the
+            // page turns goes on now. Try the turn again as each section load
+            // settles, not only once all have: loading goes on past the next
+            // section until five pages are ready, five loads after one-page
+            // sections. Count the waiting turns: a tap may start the next
+            // turn before this one returns, and this one ending must not
+            // hold that turn's load back.
+            this.#turnsWaiting++
             this.#wakeIdle?.()
             this.#hurry = this.#wakeIdle = null
             try {
-                await this.#whileLoading(fill)
+                let filling = true
+                const done = () => { filling = false }
+                const filled = fill.then(done, done)
+                while (shouldGo && filling) {
+                    this.#loadSettled ??= new Promise(resolve => { this.#settleLoad = resolve })
+                    await this.#whileLoading(Promise.race([filled, this.#loadSettled]))
+                    shouldGo = await scroll()
+                }
             } finally {
-                this.#turnWaiting = false
+                this.#turnsWaiting--
             }
-            shouldGo = await scroll()
         }
         if (shouldGo) {
             const sorted = this.#sortedViews
