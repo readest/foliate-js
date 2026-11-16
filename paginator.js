@@ -963,13 +963,21 @@ class View {
     #breakTargets = []
     // Blank pages, possibly half of one, before the content: see expand()
     #lead = 0
+    // How far the content runs along the pages, as `expand()` measured it, with what that depends
+    // on (`key`): the last few, as a load measures a section before and after `expand()` sizes its
+    // root. Measuring takes the boxes of all the section's text, a few hundred ms on an e-ink
+    // reader, and a load measures a section up to three times (render, fonts, resize). Kept in
+    // `#pageCache` (`{ get, put }`), so the section's next open need not measure it.
+    #measured = []
+    #pageCache
     fontReady = Promise.resolve()
     // Settles when the load in progress ends, the view rendered or dropped
     loading = Promise.resolve()
     #endLoad = null
-    constructor({ container, onExpand, beforeExpand, spread }) {
+    constructor({ container, onExpand, beforeExpand, spread, pageCache }) {
         this.container = container
         this.onExpand = onExpand
+        this.#pageCache = pageCache
         // Called before expand() gives the view its new size
         this.beforeExpand = beforeExpand
         // Where the view starts in the strip and its spine spread property:
@@ -1035,6 +1043,8 @@ class View {
                 const doc = this.document
                 if (!doc?.documentElement || !doc.body) return resolve()
                 await afterLoad?.(doc)
+                const kept = await this.#pageCache?.get()
+                this.#measured = Array.isArray(kept) ? kept : []
                 await yieldToFrame()
                 if (this.document !== doc) return resolve()
 
@@ -1826,37 +1836,50 @@ class View {
             // sides of a spread
             const keepsSide = !!pageSpread || this.#breakTargets.length > 0
             if (this.#breakTargets.length) this.#alignBreakTargets(columnSize, startColumn + lead)
-            const contentRect = this.#contentRange.getBoundingClientRect()
             const rootRect = documentElement.getBoundingClientRect()
-            // offset caused by column break at the start of the page
-            // which seem to be supported only by WebKit and only for horizontal writing
-            const contentStart = this.#pagesDown ? 0
-                : this.#rtl ? rootRect.right - contentRect.right : contentRect.left - rootRect.left
-            let contentSize = (contentStart + contentRect[side]) * this.#zoom
-            // The range also counts the text a scroll box hides, such as the end
-            // of a wide equation, table or code block, though it is on no page.
-            // Measure without it when it reaches a page that neither the body's
-            // box nor the last block does.
-            const sizeOf = rect => this.#zoom * (this.#pagesDown ? rect.bottom - rootRect.top
-                : this.#rtl ? rootRect.right - rect.left : rect.right - rootRect.left)
-            const { body } = this.document
-            let last = body.lastElementChild
-            while (last?.hasAttribute(CHUNK_ATTRIBUTE)) last = last.previousElementSibling
-            const flowSize = Math.max(...[body, last ?? body]
-                .map(el => sizeOf(el.getBoundingClientRect())))
-            if (Math.ceil(contentSize / columnSize) > Math.ceil(flowSize / columnSize)) {
-                const rects = this.#getUnclippedRects()
-                if (rects.length) contentSize = Math.min(contentSize, Math.max(...rects.map(sizeOf)))
+            // Content that grows or shrinks changes the body's box, which spans its columns.
+            const bodyRect = this.document.body.getBoundingClientRect()
+            // Aligned break targets move the content by where the section starts.
+            const key = JSON.stringify([this.#layout, this.#vertical, this.#across, this.#rtl,
+                this.#zoom, rootRect.width, rootRect.height, bodyRect.width, bodyRect.height,
+                this.#breakTargets.length ? startColumn + lead : 0])
+            let measured = this.#measured.find(m => m.key === key)
+            if (!measured) {
+                const contentRect = this.#contentRange.getBoundingClientRect()
+                // offset caused by column break at the start of the page
+                // which seem to be supported only by WebKit and only for horizontal writing
+                const contentStart = this.#pagesDown ? 0
+                    : this.#rtl ? rootRect.right - contentRect.right : contentRect.left - rootRect.left
+                let contentSize = (contentStart + contentRect[side]) * this.#zoom
+                // The range also counts the text a scroll box hides, such as the end
+                // of a wide equation, table or code block, though it is on no page.
+                // Measure without it when it reaches a page that neither the body's
+                // box nor the last block does.
+                const sizeOf = rect => this.#zoom * (this.#pagesDown ? rect.bottom - rootRect.top
+                    : this.#rtl ? rootRect.right - rect.left : rect.right - rootRect.left)
+                const { body } = this.document
+                let last = body.lastElementChild
+                while (last?.hasAttribute(CHUNK_ATTRIBUTE)) last = last.previousElementSibling
+                const flowSize = Math.max(...[body, last ?? body]
+                    .map(el => sizeOf(el.getBoundingClientRect())))
+                if (Math.ceil(contentSize / columnSize) > Math.ceil(flowSize / columnSize)) {
+                    const rects = this.#getUnclippedRects()
+                    if (rects.length) contentSize = Math.min(contentSize, Math.max(...rects.map(sizeOf)))
+                }
+                // The range reaches the body's children and the text, so an image
+                // floated onto the next page of a spread, past where the text
+                // around it ends, is left out (Kusamakura's cover)
+                if (this.#across) for (const el of this.document.body?.querySelectorAll('img, svg, video') ?? []) {
+                    if (el.ownerDocument.defaultView.getComputedStyle(el).float === 'none') continue
+                    const r = el.getBoundingClientRect()
+                    if (r.width && r.height) contentSize = Math.max(contentSize,
+                        (this.#rtl ? rootRect.right - r.left : r.right - rootRect.left) * this.#zoom)
+                }
+                measured = { key, size: contentSize }
+                this.#measured = [measured, ...this.#measured].slice(0, 4)
+                this.#pageCache?.put(this.#measured)
             }
-            // The range reaches the body's children and the text, so an image
-            // floated onto the next page of a spread, past where the text
-            // around it ends, is left out (Kusamakura's cover)
-            if (this.#across) for (const el of this.document.body?.querySelectorAll('img, svg, video') ?? []) {
-                if (el.ownerDocument.defaultView.getComputedStyle(el).float === 'none') continue
-                const r = el.getBoundingClientRect()
-                if (r.width && r.height) contentSize = Math.max(contentSize,
-                    (this.#rtl ? rootRect.right - r.left : r.right - rootRect.left) * this.#zoom)
-            }
+            const contentSize = measured.size
             // Size content by individual columns, not full spreads.
             // This allows adjacent sections to share a spread when a
             // section doesn't fill all available columns.
@@ -2268,6 +2291,7 @@ export class Paginator extends HTMLElement {
     // Cache of section index → vertical (boolean). Populated as views
     // are loaded so we can check direction *before* loading a section.
     #directionCache = new Map()
+    #pageCache = null
     constructor() {
         super()
         this.#root.innerHTML = `<style>
@@ -2708,6 +2732,11 @@ export class Paginator extends HTMLElement {
                 break
         }
     }
+    // Where a section's measured extent is kept between opens (see View's `#measured`):
+    // `{ get(index) => Promise<entry | null>, put(index, entry) }`, or null.
+    setPageCache(cache) {
+        this.#pageCache = cache
+    }
     open(book) {
         this.bookDir = book.dir
         this.#bookSections = book.sections
@@ -2856,6 +2885,7 @@ export class Paginator extends HTMLElement {
         let offsetBeforeExpand = null
         let place = null
         let relayout = null
+        const cache = this.#pageCache
         const view = new View({
             container: this,
             spread: () => this.#viewSpread(index),
@@ -2873,6 +2903,10 @@ export class Paginator extends HTMLElement {
                     })
                     return false
                 }
+            },
+            pageCache: cache && {
+                get: () => cache.get(index),
+                put: entry => cache.put(index, entry),
             },
             onExpand: () => {
                 this.#layOutViewsAfter(index)
