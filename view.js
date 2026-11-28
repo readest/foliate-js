@@ -276,8 +276,8 @@ export class View extends HTMLElement {
         this.renderer.addEventListener('relocate', e => this.#onRelocate(e.detail))
         // A page painted for a capture, then null once the reading position is back
         this.renderer.addEventListener('preview', ({ detail }) => this.#emit('preview',
-            detail && { ...this.#locate(detail), range: detail.range,
-                page: detail.page, pages: detail.pages, atEnd: detail.atEnd }))
+            detail && { ...this.#locate(detail), cfi: this.getCFI(detail.index, detail.range),
+                range: detail.range, page: detail.page, pages: detail.pages, atEnd: detail.atEnd }))
         this.renderer.addEventListener('create-overlayer', e =>
             e.detail.attach(this.#createOverlayer(e.detail)))
         this.renderer.open(book)
