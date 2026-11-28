@@ -4611,20 +4611,20 @@ export class Paginator extends HTMLElement {
     // Determine which view is primary based on scroll position
     #detectPrimaryView() {
         if (this.#views.size <= 1) return
-        const visibleStart = this.#renderedStart
+        const index = this.#viewAt(this.#renderedStart)
+        if (index == null || index === this.#primaryIndex) return
+        this.#primaryIndex = index
+        this.#syncA11y()
+        this.#trimDistantViews()
+        this.#replaceBackground()
+        this.#fillPromise = this.#preloadNext()
+    }
+    // The loaded view a position falls in
+    #viewAt(start) {
         let offset = 0
         for (const [index, view] of this.#sortedViews) {
             const viewSize = view.element.getBoundingClientRect()[this.sideProp]
-            if (visibleStart < offset + viewSize - 1) {
-                if (index !== this.#primaryIndex) {
-                    this.#primaryIndex = index
-                    this.#syncA11y()
-                    this.#trimDistantViews()
-                    this.#replaceBackground()
-                    this.#fillPromise = this.#preloadNext()
-                }
-                return
-            }
+            if (start < offset + viewSize - 1) return index
             offset += viewSize
         }
     }
@@ -4725,29 +4725,61 @@ export class Paginator extends HTMLElement {
             detail.fraction = primarySize > 0
                 ? Math.max(0, Math.min(1, (this.#renderedStart - primaryOffset) / primarySize)) : 0
         } else if (this.#renderedPages > 0 && primaryView) {
-            const page = this.#renderedPage
-            const pagesBeforePrimary = this.#getPagesBeforeView(index)
-            const textPages = primaryView.contentPages
-            this.#header.style.visibility = page > 0 ? 'visible' : 'hidden'
-            // page is in spread units, textPages is in column units
-            const localPage = page - pagesBeforePrimary
-            const localColumn = localPage * this.columnCount - primaryView.leadPages
-            detail.fraction = textPages > 0 ? Math.max(0, Math.min(1, localColumn / textPages)) : 0
-            detail.size = textPages > 0 ? this.columnCount / textPages : 1
+            this.#header.style.visibility = this.#renderedPage > 0 ? 'visible' : 'hidden'
+            const { localPage, fraction, size } = this.#pageFraction(index, primaryView)
+            detail.fraction = fraction
+            detail.size = size
             if (reason === 'container-scroll' && localPage === 0) return
         }
         // Update per-column backgrounds for the current scroll position
         if (!this.scrolled) this.#replaceBackground()
-        // Report a chunk's position as a position in its whole section
-        const { spine, chunk, count } = this.#units[index] ?? {}
+        this.dispatchEvent(new CustomEvent('relocate', { detail: this.#inSection(detail) }))
+    }
+    // Where the page on screen starts in a view's text, and how much of it
+    // the page holds
+    #pageFraction(index, view) {
+        // page is in spread units, contentPages is in column units
+        const localPage = this.#renderedPage - this.#getPagesBeforeView(index)
+        const localColumn = localPage * this.columnCount - view.leadPages
+        const textPages = view.contentPages
+        return {
+            localPage,
+            fraction: textPages > 0 ? Math.max(0, Math.min(1, localColumn / textPages)) : 0,
+            size: textPages > 0 ? this.columnCount / textPages : 1,
+        }
+    }
+    // Report a chunk's position as a position in its whole section
+    #inSection(detail) {
+        const { spine, chunk, count } = this.#units[detail.index] ?? {}
         if (count > 1) {
             const split = this.#splits.get(spine)
             detail.fraction = split ? split.fraction(chunk, detail.fraction ?? 0)
                 : (chunk + (detail.fraction ?? 0)) / count
             if (detail.size != null) detail.size /= count
         }
-        detail.index = spine ?? index
-        this.dispatchEvent(new CustomEvent('relocate', { detail }))
+        detail.index = spine ?? detail.index
+        return detail
+    }
+    // What relocate would report for the page on screen, without its side
+    // effects, and the page, pages and atEnd the getters will read once its
+    // view is primary. A page preview shows them in the host's page chrome.
+    #previewLocation() {
+        const index = this.#viewAt(this.#renderedStart)
+        const view = this.#views.get(index)
+        if (!view?.document || !view.rendered) return null
+        const viewOffset = this.#getViewOffset(index)
+        const start = this.#renderedStart - viewOffset
+        const end = start + this.size
+        const range = getVisibleRange(view.document, start, end, this.#getRectMapper(view))
+        if (!range) return null
+        const { fraction, size } = this.#pageFraction(index, view)
+        const viewSize = view.element.getBoundingClientRect()[this.sideProp]
+        return {
+            ...this.#inSection({ range, index, fraction, size }),
+            page: Math.floor(((start + end) / 2) / this.size),
+            pages: Math.round(viewSize / this.size),
+            atEnd: this.atEnd,
+        }
     }
     // `count` is the jump's #goToCount: a jump made since goes where it was asked to
     async #display(promise, count) {
@@ -5307,6 +5339,7 @@ export class Paginator extends HTMLElement {
             restored = true
             this.containerPosition = position
             this.#replaceBackground()
+            this.dispatchEvent(new CustomEvent('preview', { detail: null }))
         }
         const cancel = () => { cancelled = true; restore(); stopCapture(aborted) }
         this.#cancelPagePreview = cancel
@@ -5316,6 +5349,8 @@ export class Paginator extends HTMLElement {
             const page = this.#renderedPage + delta
             this.containerPosition = this.size * (this.#rtl ? -page : page)
             this.#replaceBackground()
+            // Lets the host's page chrome show this page until restore
+            this.dispatchEvent(new CustomEvent('preview', { detail: this.#previewLocation() }))
             await paint()
             if (signal?.aborted || cancelled) return null
             // Encoding may continue off thread after contact. It must not hold
