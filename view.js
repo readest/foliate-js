@@ -274,6 +274,10 @@ export class View extends HTMLElement {
         this.renderer.setAttribute('exportparts', 'head,foot,filter,container')
         this.renderer.addEventListener('load', e => this.#onLoad(e.detail))
         this.renderer.addEventListener('relocate', e => this.#onRelocate(e.detail))
+        // A page painted for a capture, then null once the reading position is back
+        this.renderer.addEventListener('preview', ({ detail }) => this.#emit('preview',
+            detail && { ...this.#locate(detail), range: detail.range,
+                page: detail.page, pages: detail.pages, atEnd: detail.atEnd }))
         this.renderer.addEventListener('create-overlayer', e =>
             e.detail.attach(this.#createOverlayer(e.detail)))
         this.renderer.open(book)
@@ -340,12 +344,17 @@ export class View extends HTMLElement {
     #emit(name, detail, cancelable) {
         return this.dispatchEvent(new CustomEvent(name, { detail, cancelable }))
     }
-    #onRelocate({ reason, range, index, fraction, size }) {
+    #locate({ range, index, fraction, size }) {
         const progress = this.#sectionProgress?.getProgress(index, fraction, size) ?? {}
         const tocItem = this.#tocProgress?.getProgress(index, range)
         const pageItem = this.#pageProgress?.getProgress(index, range)
+        return { ...progress, tocItem, pageItem }
+    }
+    #onRelocate(detail) {
+        const { reason, range, index } = detail
+        const location = this.#locate(detail)
         const cfi = this.getCFI(index, range)
-        this.lastLocation = { ...progress, tocItem, pageItem, cfi, range }
+        this.lastLocation = { ...location, cfi, range }
         if (reason === 'snap' || reason === 'page' || reason === 'scroll')
             this.history.replaceState(cfi)
         this.#emit('relocate', this.lastLocation)
