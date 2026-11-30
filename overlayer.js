@@ -31,8 +31,14 @@ const mergeLineRects = (rects, vertical) => {
         if (line && line.page?.left === rect.page?.left && line.page?.top === rect.page?.top) {
             const big = Math.max(size(line), size(rect))
             const gap = Math.max(line[start], rect[start]) - Math.min(line[end], rect[end])
+            // Lines set tighter than their font box overlap a little, so a
+            // line that ends just before the previous one starts would join
+            // it (readest/readest#8117); a word on the same line overlaps it
+            // by far more, even a raised note number.
+            const overlap = Math.min(line[crossEnd], rect[crossEnd])
+                - Math.max(line[crossStart], rect[crossStart])
             sameLine = size(rect) < 2 * size(line) && gap > -big && gap < 2 * big
-                && Math.min(line[crossEnd], rect[crossEnd]) > Math.max(line[crossStart], rect[crossStart])
+                && overlap > 0.4 * Math.min(size(line), size(rect))
         }
         if (!sameLine) {
             merged.push({ ...rect })
