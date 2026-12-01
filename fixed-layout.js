@@ -467,6 +467,10 @@ export class FixedLayout extends HTMLElement {
             justify-content: flex-start;
             align-items: center;
             overflow: auto;
+            /* The book places its pages (left page, then right) and its scroll
+               offsets; an RTL page around the renderer must not reverse them.
+               Horizontal RTL scrolling sets an inline direction over this. */
+            direction: ltr;
         }
         @supports (justify-content: safe center) {
           :host {
