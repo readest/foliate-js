@@ -19,7 +19,12 @@ const pageOf = (root, { left, top, right, bottom }) => {
 // of a line into one strip: a rect joins the line when it overlaps it across
 // the line and sits close along it. A comma or a note number joins however
 // small it is; a rect over twice the line's size, like a tall inline image,
-// starts its own, and so does the far cell of a table row.
+// starts its own, and so does the far cell of a table row. A drop cap's float
+// box neither hosts a strip nor joins one: it spans the lines it floats
+// beside (two with the usual 2em letter at a 1.2 line-height), so folding it
+// with the line rects would paint those lines over. Such rects are marked
+// `tall` when collected (#getRects), which can only tell them apart from
+// ordinary tall inline boxes with the element at hand.
 const mergeLineRects = (rects, vertical) => {
     const [start, end, crossStart, crossEnd] = vertical
         ? ['top', 'bottom', 'left', 'right'] : ['left', 'right', 'top', 'bottom']
@@ -31,7 +36,8 @@ const mergeLineRects = (rects, vertical) => {
         if (line && line.page?.left === rect.page?.left && line.page?.top === rect.page?.top) {
             const big = Math.max(size(line), size(rect))
             const gap = Math.max(line[start], rect[start]) - Math.min(line[end], rect[end])
-            sameLine = size(rect) < 2 * size(line) && gap > -big && gap < 2 * big
+            sameLine = !line.tall && !rect.tall
+                && size(rect) < 2 * size(line) && gap > -big && gap < 2 * big
                 && Math.min(line[crossEnd], rect[crossEnd]) > Math.max(line[crossStart], rect[crossStart])
         }
         if (!sameLine) {
@@ -55,6 +61,7 @@ export class Overlayer {
     #clipPath = null
     #clipPathPath = null
     #clipPathId
+    #inkContext = null
 
     constructor(doc) {
         this.#doc = doc
@@ -213,19 +220,181 @@ export class Overlayer {
                     right: Math.min(textRect.right, box.right),
                     bottom: Math.min(textRect.bottom, box.bottom),
                 } : textRect
+                // A drop cap floats its letter beside the first lines of the
+                // paragraph, so the range's rect for the letter is the float
+                // box, spread over the lines it floats beside. Mark it, so
+                // `mergeLineRects` neither hosts a line strip with it nor
+                // folds the lines into it, and tint that box as it stands:
+                // the box is the height the letter reserves, so the tint
+                // follows the glyph at any font-size instead of hanging off
+                // one fixed edge. Vertical lines span their whole column, so
+                // height alone means nothing there.
+                let clipped = rect
+                let tall = false
+                if (!box && startContainer.nodeType === Node.TEXT_NODE) {
+                    // The line height to measure against is the surrounding
+                    // paragraph's: walk past inline runs and floats (a floated
+                    // drop-cap span carries the letter's own scaled
+                    // line-height) to the block that owns the line boxes.
+                    let block = startContainer.parentElement
+                    while (block) {
+                        const bcs = getComputedStyle(block)
+                        if (bcs.display !== 'inline' && bcs.float === 'none') break
+                        block = block.parentElement
+                    }
+                    const cs = block && getComputedStyle(block)
+                    if (cs && !cs.writingMode.startsWith('vertical')) {
+                        const lineHeight = parseFloat(cs.lineHeight)
+                            || parseFloat(cs.fontSize) * 1.5
+                        if (rect.bottom - rect.top > 1.6 * lineHeight) {
+                            tall = true
+                            clipped = this.#dropCapBox(startContainer.parentElement, rect)
+                        }
+                    }
+                }
                 const scaled = {
-                    left: rect.left * zoom,
-                    top: rect.top * zoom,
-                    right: rect.right * zoom,
-                    bottom: rect.bottom * zoom,
-                    width: (rect.right - rect.left) * zoom,
-                    height: (rect.bottom - rect.top) * zoom,
+                    left: clipped.left * zoom,
+                    top: clipped.top * zoom,
+                    right: clipped.right * zoom,
+                    bottom: clipped.bottom * zoom,
+                    width: (clipped.right - clipped.left) * zoom,
+                    height: (clipped.bottom - clipped.top) * zoom,
+                }
+                if (tall) {
+                    scaled.tall = true
+                    scaled.inkBottom = clipped.inkBottom * zoom
                 }
                 scaled.page = pageOf(root, scaled)
                 rects.push(scaled)
             }
         }
+        // Level a drop cap's top with the first line's own rects, so the
+        // letter's tint and the line beside it start on the same edge. The
+        // float box usually starts there already; a CJK glyph's line box sits
+        // a pixel or two above it, and only the measured rect can tell.
+        // Without a line rect to level with — a selection of the letter alone
+        // — the box top stands.
+        for (const rect of rects) {
+            if (!rect.tall) continue
+            const tops = rects
+                .filter(r => r !== rect && !r.tall
+                    && r.left <= rect.right + 12 && r.right >= rect.left - 12
+                    && r.top < rect.bottom && r.bottom > rect.top)
+                .map(r => r.top)
+            if (tops.length) {
+                rect.top = Math.min(Math.min(...tops), rect.bottom - 1)
+                rect.height = rect.bottom - rect.top
+            }
+        }
+        // The float box ends on the letter's own line-height grid, which need
+        // not be where the body lines end: a 2em letter runs a few pixels past
+        // the second line, and a 3.2em one reaches into the fourth. Land the
+        // bottom on the first body-line bottom that still holds the glyph's
+        // ink, so the tint ends flush with a line of text and never cuts the
+        // letter. Step the grid off the first line's rect: the range may stop
+        // before the line the letter itself reaches. Never past the box.
+        for (const rect of rects) {
+            if (!rect.tall || rect.inkBottom == null) continue
+            const lines = rects
+                .filter(r => r !== rect && !r.tall
+                    && r.left <= rect.right + 12 && r.right >= rect.left - 12
+                    && r.top < rect.bottom && r.bottom > rect.top)
+                .sort((a, b) => a.top - b.top)
+            if (!lines.length) continue
+            // one line only: its own box is about 78% of the paragraph's line
+            const lineHeight = lines.length > 1
+                ? lines[1].top - lines[0].top
+                : (lines[0].bottom - lines[0].top) * 1.28
+            if (!(lineHeight > 0)) continue
+            for (let k = 0; k < 12; k++) {
+                const candidate = lines[0].bottom + k * lineHeight
+                if (candidate >= rect.inkBottom - 0.5 && candidate <= rect.bottom) {
+                    rect.bottom = candidate
+                    rect.height = rect.bottom - rect.top
+                    break
+                }
+            }
+        }
         return rects
+    }
+    // The box a drop cap tints. Its float box is the letter's own line box —
+    // the height the letter reserves, the space the lines beside it are
+    // pushed against — so the tint spans it whole, top to bottom, for a 2em
+    // letter and a 3.5em one alike, with the glyph set inside it by the
+    // font's own leading. An earlier rule is gone with it: the tint no longer
+    // stops at the glyph's ink, which left the bottom margin at zero while the
+    // top kept the line's ascent, an imbalance that grew with the letter's
+    // size. The top is levelled with the first line afterwards (#getRects).
+    // The box is a guard rail for engines that size a float's rect by its
+    // line-height rather than by the font box, as Chromium does: past 2.4x
+    // the glyph's ink, and only when the glyph is a real letter rather than a
+    // low small-cap or a punctuation mark, the tint is pulled back to the ink
+    // plus 0.4em a side. In Chromium neither padding nor line-height inflates
+    // the rect, so it stays dormant there.
+    #dropCapBox(el, rect) {
+        const ink = this.#inkBox(el, rect)
+        if (!ink) return rect
+        const inkHeight = ink.bottom - ink.top
+        const boxHeight = rect.bottom - rect.top
+        if (!(inkHeight > 0)) return rect
+        const pad = ink.fontSize * 0.4
+        const shrink = boxHeight > 2.4 * inkHeight && inkHeight >= 0.55 * ink.fontSize
+        return {
+            left: rect.left,
+            right: rect.right,
+            // normally the box as it stands, widened by a glyph whose ink runs
+            // past it; in the engine case above, the ink and its own leading
+            top: shrink ? Math.max(rect.top, ink.top - pad) : Math.min(rect.top, ink.top),
+            bottom: shrink
+                ? Math.min(rect.bottom, ink.bottom + pad) : Math.max(rect.bottom, ink.bottom),
+            // passed on so the collected rect can land on a body line's
+            // bottom without cutting the glyph
+            inkBottom: ink.bottom,
+        }
+    }
+    // The glyph's ink inside a drop cap's float box, never past the box
+    // itself: a line-height below 1 can push the ink out of it. Measured with
+    // the ::first-letter font — or the floated span's own, when a book floats
+    // a span directly.
+    #inkBox(el, rect) {
+        // The letter can come from the ::first-letter pseudo of the paragraph
+        // — which a sentence <span> inside it does not report — or be a
+        // floated span of its own. Walk to the nearest block box for the
+        // pseudo and keep whichever of the two names the bigger font.
+        let block = el
+        while (block && getComputedStyle(block).display === 'inline')
+            block = block.parentElement
+        let style = getComputedStyle(el)
+        if (block) {
+            const firstLetter = getComputedStyle(block, '::first-letter')
+            if (firstLetter.float !== 'none'
+                && parseFloat(firstLetter.fontSize) >= parseFloat(style.fontSize))
+                style = firstLetter
+        }
+        const fontSize = parseFloat(style.fontSize)
+        const text = (el.textContent ?? '').trimStart()
+        if (!fontSize || !text) return null
+        this.#inkContext ??= this.#doc.createElement('canvas').getContext('2d')
+        const context = this.#inkContext
+        context.font =
+            `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`
+        const {
+            fontBoundingBoxAscent: fontAscent = fontSize * 0.8,
+            fontBoundingBoxDescent: fontDescent = fontSize * 0.2,
+            actualBoundingBoxAscent: inkAscent = 0,
+            actualBoundingBoxDescent: inkDescent = 0,
+        } = context.measureText(text[0])
+        // The float box centers the font box between its edges; the glyph's
+        // ink hangs off the baseline that box places inside it.
+        const halfLeading = (rect.bottom - rect.top - (fontAscent + fontDescent)) / 2
+        const baseline = rect.top + halfLeading + fontAscent
+        return {
+            left: rect.left,
+            right: rect.right,
+            top: Math.max(rect.top, baseline - inkAscent),
+            bottom: Math.min(rect.bottom, baseline + inkDescent),
+            fontSize,
+        }
     }
     add(key, range, draw, options) {
         if (this.#map.has(key)) this.remove(key)
