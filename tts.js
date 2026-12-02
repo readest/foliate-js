@@ -27,6 +27,37 @@ const getAlphabet = el => {
 // digit need listing; the segmenter never breaks before a lowercase word.
 const endsWithAbbreviation = /[\s.](?:Mrs?|Ms|Dr|Prof|Rev|St|Mt|Jr|Sr|No|Vol|Ch|Fig|pp?|[A-Z])\.\s*$/
 
+// UAX #29 defers the sentence break when sentence-final punctuation is
+// immediately followed by an opening quote or bracket, as the quote's
+// sentence membership is ambiguous. CJK text has no space after the
+// punctuation, so the break lands after the opening quote and it gets
+// attached to the previous sentence: 摔。“臭小子。” segments as 摔。“ |
+// 臭小子。”. CJK typesetting puts the opening quote with the next
+// sentence, so move a trailing run of opening quotes/brackets across the
+// boundary. Only the Ps/Pi categories qualify, as they hold openers only;
+// ASCII quotes are Po and serve as both openers and closers, so they must
+// be left alone or an English closing quote (He said, "Stop.") would be
+// torn off its sentence.
+const sentenceFinalChar = /[.!?;。！？；…‥⋯]$/
+const trailingOpeners = /[\p{Ps}\p{Pi}]+$/u
+
+const relocateTrailingOpeners = rawSegments => {
+    const segments = rawSegments.map(({ index, segment, isWordLike }) =>
+        ({ index, segment, isWordLike }))
+    for (let i = 0; i < segments.length - 1; i++) {
+        const match = segments[i].segment.match(trailingOpeners)
+        if (!match) continue
+        const run = match[0]
+        const rest = segments[i].segment
+            .slice(0, segments[i].segment.length - run.length)
+        if (!rest || !sentenceFinalChar.test(rest)) continue
+        segments[i].segment = rest
+        segments[i + 1].index -= run.length
+        segments[i + 1].segment = run + segments[i + 1].segment
+    }
+    return segments
+}
+
 const getSegmenter = (lang, granularity = 'word') => {
     const segmenter = new Intl.Segmenter(lang || undefined, { granularity })
     const granularityIsWord = granularity === 'word'
@@ -36,19 +67,21 @@ const getSegmenter = (lang, granularity = 'word') => {
         let strIndex = -1
         let sum = 0
         const rawSegments = Array.from(segmenter.segment(str))
+        const segments = granularityIsWord
+            ? rawSegments : relocateTrailingOpeners(rawSegments)
         const mergedSegments = []
-        for (let i = 0, j = 0; i < rawSegments.length; i++) {
-            const current = rawSegments[i]
+        for (let i = 0, j = 0; i < segments.length; i++) {
+            const current = segments[i]
             const segment = ' ' + current.segment
             const endsWithAbbr = endsWithAbbreviation.test(segment)
-            if (!endsWithAbbr || i >= (rawSegments.length-1)) {
+            if (!endsWithAbbr || i >= (segments.length-1)) {
                 const mergedSegment = {
-                    index: rawSegments[j].index,
+                    index: segments[j].index,
                     segment: '',
                     isWordLike: (i == j) ? current.isWordLike : true,
                 }
                 while (j <= i) {
-                    mergedSegment.segment += rawSegments[j++].segment
+                    mergedSegment.segment += segments[j++].segment
                 }
                 mergedSegments.push(mergedSegment)
             }
