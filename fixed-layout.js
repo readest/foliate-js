@@ -823,7 +823,7 @@ export class FixedLayout extends HTMLElement {
                 // PDF.js paints opaque paper into a transparent iframe. Keep
                 // its backing opaque too, including when WebKit merges moving
                 // layers after a turn, or a cached layer edge shows as a line.
-                backgroundColor: onZoom ? this.#pageColors.background || '#ffffff' : element.style.backgroundColor,
+                backgroundColor: onZoom ? this.#pageColors?.background || '#ffffff' : element.style.backgroundColor,
                 flexShrink: '0',
                 // Preparing a portrait sibling must preserve its hidden layout state.
                 display: preview && element.style.display === 'none'
