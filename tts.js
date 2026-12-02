@@ -27,31 +27,23 @@ const getAlphabet = el => {
 // digit need listing; the segmenter never breaks before a lowercase word.
 const endsWithAbbreviation = /[\s.](?:Mrs?|Ms|Dr|Prof|Rev|St|Mt|Jr|Sr|No|Vol|Ch|Fig|pp?|[A-Z])\.\s*$/
 
-// UAX #29 defers the sentence break when sentence-final punctuation is
-// immediately followed by an opening quote or bracket, as the quote's
-// sentence membership is ambiguous. CJK text has no space after the
-// punctuation, so the break lands after the opening quote and it gets
-// attached to the previous sentence: 摔。“臭小子。” segments as 摔。“ |
-// 臭小子。”. CJK typesetting puts the opening quote with the next
-// sentence, so move a trailing run of opening quotes/brackets across the
-// boundary. Only the Ps/Pi categories qualify, as they hold openers only;
-// ASCII quotes are Po and serve as both openers and closers, so they must
-// be left alone or an English closing quote (He said, "Stop.") would be
-// torn off its sentence.
-const sentenceFinalChar = /[.!?;。！？；…‥⋯]$/
-const trailingOpeners = /[\p{Ps}\p{Pi}]+$/u
+// UAX #29 can't tell an opening quote from a closing one, so it keeps a
+// quote or bracket that directly follows 。！？ (and any closing quotes
+// after it) in the sentence that ends there. CJK text puts no space
+// between sentences, so 摔。“臭小子。” segments as 摔。“ | 臭小子。”, and
+// “你好。”“我很好。” as “你好。”“ | 我很好。”. Move that run of opening
+// quotes and brackets (Ps/Pi) to the start of the next sentence, where
+// CJK typesetting puts it. Only full-width sentence ends qualify: German
+// closes a quote with “, which is Pi.
+const openersAfterSentenceEnd = /[。！？][\p{Pe}\p{Pf}]*([\p{Ps}\p{Pi}]+)$/u
 
 const relocateTrailingOpeners = rawSegments => {
     const segments = rawSegments.map(({ index, segment, isWordLike }) =>
         ({ index, segment, isWordLike }))
     for (let i = 0; i < segments.length - 1; i++) {
-        const match = segments[i].segment.match(trailingOpeners)
-        if (!match) continue
-        const run = match[0]
-        const rest = segments[i].segment
-            .slice(0, segments[i].segment.length - run.length)
-        if (!rest || !sentenceFinalChar.test(rest)) continue
-        segments[i].segment = rest
+        const run = segments[i].segment.match(openersAfterSentenceEnd)?.[1]
+        if (!run) continue
+        segments[i].segment = segments[i].segment.slice(0, -run.length)
         segments[i + 1].index -= run.length
         segments[i + 1].segment = run + segments[i + 1].segment
     }
@@ -264,7 +256,7 @@ function* getPDFSentenceBlocks(doc, textLayer) {
     const lang = getLang(textLayer) || undefined
     const segmenter = new Intl.Segmenter(lang, { granularity: 'sentence' })
     const boundaries = new Set()
-    for (const { index } of segmenter.segment(fullText))
+    for (const { index } of relocateTrailingOpeners([...segmenter.segment(fullText)]))
         if (index > 0) boundaries.add(index)
 
     // Split text nodes at sentence boundaries so ranges align with node edges.
