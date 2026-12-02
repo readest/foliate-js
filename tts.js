@@ -27,6 +27,29 @@ const getAlphabet = el => {
 // digit need listing; the segmenter never breaks before a lowercase word.
 const endsWithAbbreviation = /[\s.](?:Mrs?|Ms|Dr|Prof|Rev|St|Mt|Jr|Sr|No|Vol|Ch|Fig|pp?|[A-Z])\.\s*$/
 
+// UAX #29 can't tell an opening quote from a closing one, so it keeps a
+// quote or bracket that directly follows 。！？ (and any closing quotes
+// after it) in the sentence that ends there. CJK text puts no space
+// between sentences, so 摔。“臭小子。” segments as 摔。“ | 臭小子。”, and
+// “你好。”“我很好。” as “你好。”“ | 我很好。”. Move that run of opening
+// quotes and brackets (Ps/Pi) to the start of the next sentence, where
+// CJK typesetting puts it. Only full-width sentence ends qualify: German
+// closes a quote with “, which is Pi.
+const openersAfterSentenceEnd = /[。！？][\p{Pe}\p{Pf}]*([\p{Ps}\p{Pi}]+)$/u
+
+const relocateTrailingOpeners = rawSegments => {
+    const segments = rawSegments.map(({ index, segment, isWordLike }) =>
+        ({ index, segment, isWordLike }))
+    for (let i = 0; i < segments.length - 1; i++) {
+        const run = segments[i].segment.match(openersAfterSentenceEnd)?.[1]
+        if (!run) continue
+        segments[i].segment = segments[i].segment.slice(0, -run.length)
+        segments[i + 1].index -= run.length
+        segments[i + 1].segment = run + segments[i + 1].segment
+    }
+    return segments
+}
+
 const getSegmenter = (lang, granularity = 'word') => {
     const segmenter = new Intl.Segmenter(lang || undefined, { granularity })
     const granularityIsWord = granularity === 'word'
@@ -36,19 +59,21 @@ const getSegmenter = (lang, granularity = 'word') => {
         let strIndex = -1
         let sum = 0
         const rawSegments = Array.from(segmenter.segment(str))
+        const segments = granularityIsWord
+            ? rawSegments : relocateTrailingOpeners(rawSegments)
         const mergedSegments = []
-        for (let i = 0, j = 0; i < rawSegments.length; i++) {
-            const current = rawSegments[i]
+        for (let i = 0, j = 0; i < segments.length; i++) {
+            const current = segments[i]
             const segment = ' ' + current.segment
             const endsWithAbbr = endsWithAbbreviation.test(segment)
-            if (!endsWithAbbr || i >= (rawSegments.length-1)) {
+            if (!endsWithAbbr || i >= (segments.length-1)) {
                 const mergedSegment = {
-                    index: rawSegments[j].index,
+                    index: segments[j].index,
                     segment: '',
                     isWordLike: (i == j) ? current.isWordLike : true,
                 }
                 while (j <= i) {
-                    mergedSegment.segment += rawSegments[j++].segment
+                    mergedSegment.segment += segments[j++].segment
                 }
                 mergedSegments.push(mergedSegment)
             }
@@ -231,7 +256,7 @@ function* getPDFSentenceBlocks(doc, textLayer) {
     const lang = getLang(textLayer) || undefined
     const segmenter = new Intl.Segmenter(lang, { granularity: 'sentence' })
     const boundaries = new Set()
-    for (const { index } of segmenter.segment(fullText))
+    for (const { index } of relocateTrailingOpeners([...segmenter.segment(fullText)]))
         if (index > 0) boundaries.add(index)
 
     // Split text nodes at sentence boundaries so ranges align with node edges.
