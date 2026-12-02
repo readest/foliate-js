@@ -2364,6 +2364,12 @@ export class FixedLayout extends HTMLElement {
                 this.#scrollContainer.style.removeProperty('transform')
                 this.#scrollContainer.style.removeProperty('transform-origin')
             }
+            // The commit's re-render resumes what the pinch held back: the
+            // page loads and the pages' pointer input. Without one, do it here.
+            if (!commit) {
+                if (!this.#scrolling) this.#setScrollIframeInteraction(true)
+                this.#scheduleScrollPages()
+            }
             return
         }
         // Paginated: snapshot the spread's on-screen rect from the still-scaled
