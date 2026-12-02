@@ -2345,7 +2345,10 @@ export class FixedLayout extends HTMLElement {
         const frames = this.#center ? [this.#center] : [this.#left, this.#right]
         return frames.filter(frame => frame?.element?.offsetWidth)
     }
-    pinchEnd() {
+    // Pass `commit` false when no zoom change follows (the pinch came back to
+    // where it started): no re-render would use the snapshot, and the next
+    // unrelated one would scroll back to it.
+    pinchEnd(commit = true) {
         if (this.#scrollMode) {
             // Snapshot the centre page's on-screen rect from the still-scaled
             // preview, then drop the transform and resume paging. The committed
@@ -2353,7 +2356,7 @@ export class FixedLayout extends HTMLElement {
             // scrolls that page back to this rect, so the zoom doesn't jump.
             this.#pinching = false
             if (this.#scrollContainer) {
-                this.#pinchAnchor = this.#captureCenterPageRect()
+                if (commit) this.#pinchAnchor = this.#captureCenterPageRect()
                 this.#scrollContainer.style.removeProperty('transform')
                 this.#scrollContainer.style.removeProperty('transform-origin')
             }
@@ -2362,7 +2365,7 @@ export class FixedLayout extends HTMLElement {
         // Paginated: snapshot the spread's on-screen rect from the still-scaled
         // preview so the committed zoom (#render) can scroll it back to the same
         // spot instead of re-centring and jumping.
-        const shown = this.#shownFrames()[0]
+        const shown = commit && this.#shownFrames()[0]
         if (shown) {
             const b = shown.element.getBoundingClientRect()
             this.#pinchAnchor = { top: b.top, left: b.left }
