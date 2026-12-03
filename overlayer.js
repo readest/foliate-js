@@ -19,7 +19,9 @@ const pageOf = (root, { left, top, right, bottom }) => {
 // of a line into one strip: a rect joins the line when it overlaps it across
 // the line and sits close along it. A comma or a note number joins however
 // small it is; a rect over twice the line's size, like a tall inline image,
-// starts its own, and so does the far cell of a table row.
+// starts its own, and so does the far cell of a table row. A rect never joins
+// across a float's edge: a drop cap spans the lines it floats beside, so
+// joining it with the first line painted over the next (readest/readest#8178).
 const mergeLineRects = (rects, vertical) => {
     const [start, end, crossStart, crossEnd] = vertical
         ? ['top', 'bottom', 'left', 'right'] : ['left', 'right', 'top', 'bottom']
@@ -31,7 +33,8 @@ const mergeLineRects = (rects, vertical) => {
         if (line && line.page?.left === rect.page?.left && line.page?.top === rect.page?.top) {
             const big = Math.max(size(line), size(rect))
             const gap = Math.max(line[start], rect[start]) - Math.min(line[end], rect[end])
-            sameLine = size(rect) < 2 * size(line) && gap > -big && gap < 2 * big
+            sameLine = line.float === rect.float
+                && size(rect) < 2 * size(line) && gap > -big && gap < 2 * big
                 && Math.min(line[crossEnd], rect[crossEnd]) > Math.max(line[crossStart], rect[crossStart])
         }
         if (!sameLine) {
@@ -46,6 +49,26 @@ const mergeLineRects = (rects, vertical) => {
         line.height = line.bottom - line.top
     }
     return merged
+}
+
+// What a text node's rects float with, for mergeLineRects: `floated`, an
+// element the node sits in that floats, which takes all of them; or `letter`,
+// a block whose floated ::first-letter a range starting at `offset` begins
+// with, which takes only the first rect, the letter's box.
+const LETTER = /[^\s\p{P}]/u
+const floatOf = (node, offset) => {
+    let el = node.parentElement
+    for (; el; el = el.parentElement) {
+        const { cssFloat, display } = getComputedStyle(el)
+        if (cssFloat !== 'none') return { floated: el }
+        if (display !== 'inline') break
+    }
+    if (!el || LETTER.test(node.data.slice(0, offset))) return {}
+    const walker = node.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+    walker.currentNode = node
+    for (let prev = walker.previousNode(); prev; prev = walker.previousNode())
+        if (LETTER.test(prev.data)) return {}
+    return getComputedStyle(el, '::first-letter').cssFloat === 'none' ? {} : { letter: el }
 }
 
 export class Overlayer {
@@ -206,7 +229,9 @@ export class Overlayer {
                 ? startContainer.parentElement
                     ?.closest('.textLayer[data-main-rotation] span')?.getBoundingClientRect()
                 : null
-            for (const textRect of subRange.getClientRects()) {
+            const { floated, letter } = box || startContainer.nodeType !== Node.TEXT_NODE
+                ? {} : floatOf(startContainer, subRange.startOffset)
+            for (const [i, textRect] of Array.from(subRange.getClientRects()).entries()) {
                 const rect = box ? {
                     left: Math.max(textRect.left, box.left),
                     top: Math.max(textRect.top, box.top),
@@ -221,6 +246,8 @@ export class Overlayer {
                     width: (rect.right - rect.left) * zoom,
                     height: (rect.bottom - rect.top) * zoom,
                 }
+                const tag = floated ?? (i === 0 ? letter : undefined)
+                if (tag) scaled.float = tag
                 scaled.page = pageOf(root, scaled)
                 rects.push(scaled)
             }
