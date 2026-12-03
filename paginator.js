@@ -756,9 +756,11 @@ const ACROSS_PROPERTIES = ['column-height', 'column-wrap', 'row-gap',
 // only sit beside the current one through a column layout that runs across:
 // multicol rows (`column-wrap`, Blink) or WebKit's own column axis, the one
 // its paginated mode uses. Firefox has neither.
-export const getVerticalSpreadSupport = () =>
-    CSS.supports('column-wrap', 'wrap') && CSS.supports('column-height', '1px') ? 'wrap'
-        : CSS.supports('-webkit-column-axis', 'horizontal') ? 'axis' : null
+export const getVerticalSpreadSupport = () => {
+    if (CSS.supports('column-wrap', 'wrap') && CSS.supports('column-height', '1px')) return 'wrap'
+    if (CSS.supports('-webkit-column-axis', 'horizontal')) return 'axis'
+    return null
+}
 
 // The spine's `page-progression-direction` is a publication-wide declaration,
 // so it outranks the direction of any single content document: an LTR colophon
@@ -2074,12 +2076,10 @@ export class Paginator extends HTMLElement {
     #chunkCache = new Map() // spine index -> Promise<splitSection result>
     #splits = new Map() // spine index -> splitSection result, once resolved
     // Pages follow each other down the scroll axis: vertical writing, unless
-    // a spread lays its pages side by side (#across)
+    // a spread lays its pages side by side (getVerticalSpreadSupport)
     #vertical = false
     // The writing mode of the sections on show; the other one can't join them
     #verticalText = false
-    // See getVerticalSpreadSupport
-    #across = null
     #rtl = false
     #marginTop = 0
     #marginBottom = 0
@@ -2957,7 +2957,6 @@ export class Paginator extends HTMLElement {
             }
         }
         this.#verticalText = verticalText
-        this.#across = across
         this.#vertical = vertical
         // One scroll container holds the views of several sections at once, so
         // the progression cannot be per-document: a section that flipped it
