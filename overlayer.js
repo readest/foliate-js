@@ -343,6 +343,9 @@ export class Overlayer {
         }
         return g
     }
+    // A smooth wave with a crest every 9 stroke widths, `block` from crest to
+    // trough. Each half wave is a quadratic curve (`q`, then `t` mirrors it),
+    // starting and ending on the centre line, so the pieces of a line meet.
     static squiggly(rects, options = {}) {
         const { color = 'red', width: strokeWidth = 2, padding = 0, writingMode } = options
         const g = createSVGElement('g')
@@ -350,23 +353,24 @@ export class Overlayer {
         g.setAttribute('stroke', color)
         g.setAttribute('stroke-width', strokeWidth)
         const block = strokeWidth * 1.5
+        const half = strokeWidth * 4.5
         if (writingMode === 'vertical-rl' || writingMode === 'vertical-lr')
             for (const { right, top, height } of rects) {
                 const el = createSVGElement('path')
-                const n = Math.round(height / block / 1.5)
-                const inline = height / n
-                const ls = Array.from({ length: n },
-                    (_, i) => `l${i % 2 ? -block : block} ${inline}`).join('')
-                el.setAttribute('d', `M${right - strokeWidth / 2 + padding} ${top}${ls}`)
+                const n = Math.ceil(height / half)
+                const h = height / n
+                const qs = Array.from({ length: n },
+                    (_, i) => i ? `t0 ${h}` : `q${block} ${h / 2} 0 ${h}`).join('')
+                el.setAttribute('d', `M${right - strokeWidth / 2 + padding + block / 2} ${top}${qs}`)
                 g.append(el)
             }
         else for (const { left, bottom, width } of rects) {
             const el = createSVGElement('path')
-            const n = Math.round(width / block / 1.5)
-            const inline = width / n
-            const ls = Array.from({ length: n },
-                (_, i) => `l${inline} ${i % 2 ? block : -block}`).join('')
-            el.setAttribute('d', `M${left} ${bottom + strokeWidth / 2 + padding}${ls}`)
+            const n = Math.ceil(width / half)
+            const h = width / n
+            const qs = Array.from({ length: n },
+                (_, i) => i ? `t${h} 0` : `q${h / 2} ${-block} ${h} 0`).join('')
+            el.setAttribute('d', `M${left} ${bottom + strokeWidth / 2 + padding - block / 2}${qs}`)
             g.append(el)
         }
         return g

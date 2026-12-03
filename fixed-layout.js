@@ -467,6 +467,10 @@ export class FixedLayout extends HTMLElement {
             justify-content: flex-start;
             align-items: center;
             overflow: auto;
+            /* The book places its pages (left page, then right) and its scroll
+               offsets; an RTL page around the renderer must not reverse them.
+               Horizontal RTL scrolling sets an inline direction over this. */
+            direction: ltr;
         }
         @supports (justify-content: safe center) {
           :host {
@@ -823,7 +827,7 @@ export class FixedLayout extends HTMLElement {
                 // PDF.js paints opaque paper into a transparent iframe. Keep
                 // its backing opaque too, including when WebKit merges moving
                 // layers after a turn, or a cached layer edge shows as a line.
-                backgroundColor: onZoom ? this.#pageColors.background || '#ffffff' : element.style.backgroundColor,
+                backgroundColor: onZoom ? this.#pageColors?.background || '#ffffff' : element.style.backgroundColor,
                 flexShrink: '0',
                 // Preparing a portrait sibling must preserve its hidden layout state.
                 display: preview && element.style.display === 'none'
@@ -2345,7 +2349,10 @@ export class FixedLayout extends HTMLElement {
         const frames = this.#center ? [this.#center] : [this.#left, this.#right]
         return frames.filter(frame => frame?.element?.offsetWidth)
     }
-    pinchEnd() {
+    // Pass `commit` false when no zoom change follows (the pinch came back to
+    // where it started): no re-render would use the snapshot, and the next
+    // unrelated one would scroll back to it.
+    pinchEnd(commit = true) {
         if (this.#scrollMode) {
             // Snapshot the centre page's on-screen rect from the still-scaled
             // preview, then drop the transform and resume paging. The committed
@@ -2353,16 +2360,22 @@ export class FixedLayout extends HTMLElement {
             // scrolls that page back to this rect, so the zoom doesn't jump.
             this.#pinching = false
             if (this.#scrollContainer) {
-                this.#pinchAnchor = this.#captureCenterPageRect()
+                if (commit) this.#pinchAnchor = this.#captureCenterPageRect()
                 this.#scrollContainer.style.removeProperty('transform')
                 this.#scrollContainer.style.removeProperty('transform-origin')
+            }
+            // The commit's re-render resumes what the pinch held back: the
+            // page loads and the pages' pointer input. Without one, do it here.
+            if (!commit) {
+                if (!this.#scrolling) this.#setScrollIframeInteraction(true)
+                this.#scheduleScrollPages()
             }
             return
         }
         // Paginated: snapshot the spread's on-screen rect from the still-scaled
         // preview so the committed zoom (#render) can scroll it back to the same
         // spot instead of re-centring and jumping.
-        const shown = this.#shownFrames()[0]
+        const shown = commit && this.#shownFrames()[0]
         if (shown) {
             const b = shown.element.getBoundingClientRect()
             this.#pinchAnchor = { top: b.top, left: b.left }
