@@ -747,6 +747,19 @@ export const getDirection = doc => {
     return { vertical, rtl }
 }
 
+// The root styles only a spread of vertical pages sets
+const ACROSS_PROPERTIES = ['column-height', 'column-wrap', 'row-gap',
+    '-webkit-column-axis', '-webkit-column-progression']
+
+// Multi-column boxes stack their columns along the inline axis, which is the
+// vertical one in vertical writing, so the next page of a vertical book can
+// only sit beside the current one through a column layout that runs across:
+// multicol rows (`column-wrap`, Blink) or WebKit's own column axis, the one
+// its paginated mode uses. Firefox has neither.
+export const getVerticalSpreadSupport = () =>
+    CSS.supports('column-wrap', 'wrap') && CSS.supports('column-height', '1px') ? 'wrap'
+        : CSS.supports('-webkit-column-axis', 'horizontal') ? 'axis' : null
+
 // The spine's `page-progression-direction` is a publication-wide declaration,
 // so it outranks the direction of any single content document: an LTR colophon
 // in a Japanese book still pages right-to-left. Only `ltr` and `rtl` are
@@ -925,6 +938,9 @@ class View {
     #clippingImageSize = null
     #overlayer
     #vertical = false
+    // How a vertical document lays its pages side by side in a spread, or
+    // null when its pages stack down (see getVerticalSpreadSupport)
+    #across = null
     #rtl = false
     // The document's own inline direction, read before any of our overrides
     // touch it. `#rtl` is the book's page progression, which can disagree.
@@ -1115,6 +1131,7 @@ class View {
         if (this.document !== this.#loadedDoc) return
         if (layout.rtl != null) this.#rtl = layout.rtl
         this.#column = layout.flow !== 'scrolled'
+        this.#across = this.#vertical && this.#column ? layout.across ?? null : null
         this.#layout = layout
         // Column boxes are laid out along the multi-column container's inline
         // direction, so a section whose own direction disagrees with the book's
@@ -1199,10 +1216,12 @@ class View {
     }
     columnize({ width, height, marginTop, marginRight, marginBottom, marginLeft, gap, columnWidth, columnCount, columnGap }) {
         const vertical = this.#vertical
-        this.#size = vertical ? height : width
+        this.#size = this.#pagesDown ? height : width
         this.#columnCount = columnCount || 1
 
         const doc = this.document
+        for (const name of ACROSS_PROPERTIES) doc.documentElement?.style.removeProperty(name)
+        if (this.#across) return this.#columnizeAcross({ width, height, marginTop, marginRight, marginBottom, marginLeft })
         const {
             columnGap: horizontalColumnGap, sidePaddingLeft, sidePaddingRight,
             columnWidth: columnWidthHint, availableWidth: horizontalAvailableWidth,
@@ -1264,12 +1283,67 @@ class View {
             // size to the iframe, which causes diverging expand() loops
             'position': 'static',
         })
+        this.#finishColumns(availableWidth, availableHeight)
+    }
+    #finishColumns(availableWidth, availableHeight) {
         this.setImageSize(availableWidth, availableHeight)
         this.#demoteUnfragmentableBoxes(availableHeight)
         // a break the new styles no longer apply mustn't keep its spacers
         this.#removeSpacers()
         if (this.#columnCount > 1) this.#breakTargets = this.#findBreakTargets()
         this.expand()
+    }
+    // Pages of vertical text side by side, the right one first in vertical-rl.
+    // Each page keeps the side margins of a vertical page, so the gutter
+    // between two pages is both margins.
+    #columnizeAcross({ width, height, marginTop, marginRight, marginBottom, marginLeft }) {
+        const doc = this.document
+        const pageWidth = Math.trunc(width / this.#columnCount)
+        const availableWidth = Math.trunc(pageWidth - marginLeft - marginRight)
+        const availableHeight = Math.trunc(height - marginTop * 1.5 - marginBottom * 1.5)
+        const pageGap = `${marginLeft + marginRight}px`
+        setStylesImportant(doc.documentElement, {
+            'box-sizing': 'border-box',
+            ...(this.#across === 'wrap' ? {
+                // one column to a row, a row to a page
+                'column-width': `${availableHeight}px`,
+                'column-height': `${availableWidth}px`,
+                'column-wrap': 'wrap',
+                'column-gap': '0px',
+                'row-gap': pageGap,
+            } : {
+                'column-width': `${availableWidth}px`,
+                '-webkit-column-axis': 'horizontal',
+                '-webkit-column-progression': 'normal',
+                'column-gap': pageGap,
+            }),
+            'column-fill': 'auto',
+            'height': `${height}px`,
+            'overflow': 'hidden',
+            'overflow-wrap': 'break-word',
+            'position': 'static', 'border': '0', 'margin': '0',
+            'max-height': 'none', 'max-width': 'none',
+            'min-height': 'none', 'min-width': 'none',
+            '-webkit-line-box-contain': 'block glyphs replaced',
+        })
+        setStyles(doc.documentElement, {
+            'padding': `${marginTop * 1.5}px ${marginRight}px ${marginBottom * 1.5}px ${marginLeft}px`,
+            '--page-margin-top': `${marginTop * 1.5}px`,
+            '--page-margin-right': `${marginRight}px`,
+            '--page-margin-bottom': `${marginBottom * 1.5}px`,
+            '--page-margin-left': `${marginLeft}px`,
+            '--full-width': `${pageWidth}`,
+            '--full-height': `${availableHeight}`,
+            '--available-width': `${availableWidth}`,
+            '--available-height': `${availableHeight}`,
+        })
+        setStylesImportant(doc.body, {
+            'max-height': 'none',
+            'max-width': 'none',
+            'margin': '0',
+            'position': 'static',
+        })
+        this.#finishColumns(availableWidth, availableHeight)
     }
     // Only a layout of several pages to a spread has spacers
     #removeSpacers() {
@@ -1369,7 +1443,7 @@ class View {
             const rect = rectsOf(node)[0]
             if (!rect) return null
             const rootRect = root.getBoundingClientRect()
-            const offset = this.#vertical ? rect.top - rootRect.top
+            const offset = this.#pagesDown ? rect.top - rootRect.top
                 : this.#rtl ? rootRect.right - rect.right : rect.left - rootRect.left
             return Math.floor(offset * this.#zoom / columnSize + 0.01)
         }
@@ -1534,7 +1608,7 @@ class View {
                         : fill(elMarginTop, elMarginBottom))
                     : `${Math.min(height - (applyFullscreen ? 0 : (marginTop + marginBottom)), imageHeight)}px`,
                 'max-width': vertical
-                    ? `${width - (applyFullscreen ? 0 : (marginLeft + marginRight))}px`
+                    ? `${(this.#across ? width / this.#columnCount : width) - (applyFullscreen ? 0 : (marginLeft + marginRight))}px`
                     : (maxWidth !== 'none' && maxWidth !== '0px' ? maxWidth
                         : fill(elMarginLeft, elMarginRight)),
                 'object-fit': 'contain',
@@ -1642,6 +1716,10 @@ class View {
         const first = getOpeningImage(doc)
         if (first) this.#fitOpeningImage(first, getLeadingSpace(doc, first))
     }
+    // Pages follow each other down the vertical scroll axis
+    get #pagesDown() {
+        return this.#vertical && !this.#across
+    }
     get #zoom() {
         // Safari does not zoom the client rects, while Chrome, Edge and Firefox does
         if (/^((?!chrome|android).)*AppleWebKit/i.test(navigator.userAgent) && !window.chrome) {
@@ -1656,8 +1734,8 @@ class View {
         this.beforeExpand?.()
         const { documentElement } = this.document
         if (this.#column) {
-            const side = this.#vertical ? 'height' : 'width'
-            const otherSide = this.#vertical ? 'width' : 'height'
+            const side = this.#pagesDown ? 'height' : 'width'
+            const otherSide = this.#pagesDown ? 'width' : 'height'
             const columnSize = this.#size / this.#columnCount
             const count = this.#columnCount
             const { startColumn = 0, pageSpread, continued } = this.spread?.() ?? {}
@@ -1672,9 +1750,17 @@ class View {
             const rootRect = documentElement.getBoundingClientRect()
             // offset caused by column break at the start of the page
             // which seem to be supported only by WebKit and only for horizontal writing
-            const contentStart = this.#vertical ? 0
+            const contentStart = this.#pagesDown ? 0
                 : this.#rtl ? rootRect.right - contentRect.right : contentRect.left - rootRect.left
-            const contentSize = (contentStart + contentRect[side]) * this.#zoom
+            let contentSize = (contentStart + contentRect[side]) * this.#zoom
+            // The range reaches the body's children and the text, so an image
+            // floated onto the next page of a spread, past where the text
+            // around it ends, is left out (Kusamakura's cover)
+            if (this.#across) for (const el of this.document.body?.querySelectorAll('img, svg, video') ?? []) {
+                const r = el.getBoundingClientRect()
+                if (r.width && r.height) contentSize = Math.max(contentSize,
+                    (this.#rtl ? rootRect.right - r.left : r.right - rootRect.left) * this.#zoom)
+            }
             // Size content by individual columns, not full spreads.
             // This allows adjacent sections to share a spread when a
             // section doesn't fill all available columns.
@@ -1692,7 +1778,7 @@ class View {
             // include the shift, so selections and anchors map as before.
             const shift = this.#lead * columnSize
             documentElement.style.transform = !shift ? ''
-                : this.#vertical ? `translateY(${shift}px)`
+                : this.#pagesDown ? `translateY(${shift}px)`
                 : `translateX(${this.#rtl ? -shift : shift}px)`
             this.#element.style.padding = '0'
             this.#iframe.style[side] = `${expandedSize}px`
@@ -1987,7 +2073,13 @@ export class Paginator extends HTMLElement {
     #bookSections = []
     #chunkCache = new Map() // spine index -> Promise<splitSection result>
     #splits = new Map() // spine index -> splitSection result, once resolved
+    // Pages follow each other down the scroll axis: vertical writing, unless
+    // a spread lays its pages side by side (#across)
     #vertical = false
+    // The writing mode of the sections on show; the other one can't join them
+    #verticalText = false
+    // See getVerticalSpreadSupport
+    #across = null
     #rtl = false
     #marginTop = 0
     #marginBottom = 0
@@ -2721,7 +2813,7 @@ export class Paginator extends HTMLElement {
     // Returns true if same or unknown (not yet cached).
     #isSameDirection(index) {
         if (!this.#directionCache.has(index)) return true
-        return this.#directionCache.get(index) === this.#vertical
+        return this.#directionCache.get(index) === this.#verticalText
     }
     // Read the theme/texture style off the primary section's <html> and return a
     // resolver that maps a view's raw background onto the active theme. This is a
@@ -2846,16 +2938,26 @@ export class Paginator extends HTMLElement {
         if (!ctx) return
         this.#paintPaginatedBackground(ctx, atPosition)
     }
-    #beforeRender({ vertical, rtl: documentRTL }) {
+    #beforeRender({ vertical: verticalText, rtl: documentRTL }) {
+        const flow = this.getAttribute('flow')
+        const hostRect = this.getBoundingClientRect()
+        // A vertical book in a landscape spread pages across, like a printed
+        // one, where the engine can lay its pages out that way
+        const across = verticalText && flow !== 'scrolled' && hostRect.width > hostRect.height
+            && parseInt(getComputedStyle(this.#top).getPropertyValue('--_max-column-count')) > 1
+            ? getVerticalSpreadSupport() : null
+        const vertical = verticalText && !across
         // If writing-mode is about to change, destroy all non-primary
         // views BEFORE updating global state. This prevents stale views
         // with the wrong direction from remaining in the container while
         // flex-direction / scrollProp / sideProp flip.
-        if (this.#rendered && vertical !== this.#vertical) {
+        if (this.#rendered && (verticalText !== this.#verticalText || vertical !== this.#vertical)) {
             for (const [i] of this.#views) {
                 if (i !== this.#primaryIndex) this.#destroyView(i)
             }
         }
+        this.#verticalText = verticalText
+        this.#across = across
         this.#vertical = vertical
         // One scroll container holds the views of several sections at once, so
         // the progression cannot be per-document: a section that flipped it
@@ -2883,12 +2985,10 @@ export class Paginator extends HTMLElement {
         // multi-column spreads), so deriving the column count from container
         // size at threshold widths creates a feedback loop where the layout
         // oscillates between 1 and 2 columns on resize.
-        const flow = this.getAttribute('flow')
-        const hostRect = this.getBoundingClientRect()
         const hostSize = vertical ? hostRect.height : hostRect.width
         const divisor = flow === 'scrolled'
             ? 1
-            : Math.min(
+            : across ? 2 : Math.min(
                 maxColumnCount + (vertical ? 1 : 0),
                 Math.ceil(Math.floor(hostSize) / Math.floor(maxInlineSize)),
             )
@@ -2896,8 +2996,13 @@ export class Paginator extends HTMLElement {
         // below reflects the grid template that will actually be used.
         this.#top.style.setProperty('--_column-count', divisor)
         // Same for the `column-gap` override's tracks (see getColumnGapHostTracks).
-        const columnGap = flow !== 'scrolled' && !vertical && divisor > 1 ? this.#columnGap : null
-        if (columnGap != null) {
+        const columnGap = flow !== 'scrolled' && !verticalText && divisor > 1 ? this.#columnGap : null
+        if (across) {
+            // the pages' own side margins are the outer edges of the spread
+            this.#top.style.setProperty('--_outer-min-left', '0px')
+            this.#top.style.setProperty('--_outer-min-right', '0px')
+            this.#top.style.setProperty('--_gap-cap-extra', '0px')
+        } else if (columnGap != null) {
             const hostGap = parseFloat(style.getPropertyValue('--_gap')) / 100 * hostSize
             const tracks = getColumnGapHostTracks({ columnGap, marginLeft, marginRight, hostGap })
             this.#top.style.setProperty('--_outer-min-left', `${tracks.outerMinLeft}px`)
@@ -2981,7 +3086,7 @@ export class Paginator extends HTMLElement {
         this.#header.replaceChildren(...heads)
         this.#footer.replaceChildren(...feet)
 
-        const layout = { width, height, marginTop, marginRight, marginBottom, marginLeft, gap, columnWidth, columnCount: divisor, columnGap, rtl: this.#rtl }
+        const layout = { width, height, marginTop, marginRight, marginBottom, marginLeft, gap, columnWidth, columnCount: divisor, columnGap, rtl: this.#rtl, across }
         this.#lastLayout = layout
         return layout
     }
@@ -2995,7 +3100,7 @@ export class Paginator extends HTMLElement {
         const stabilizing = this.#stabilizing
         this.#stabilizing = true
         const layout = this.#beforeRender({
-            vertical: this.#vertical,
+            vertical: this.#verticalText,
             rtl: this.#rtl,
         })
         for (const [, view] of this.#views) {
@@ -4927,7 +5032,7 @@ export class Paginator extends HTMLElement {
                 // Drop it before host listeners read its direction as the book's.
                 const { vertical } = getDirection(doc)
                 this.#directionCache.set(index, vertical)
-                if (vertical !== this.#vertical) {
+                if (vertical !== this.#verticalText) {
                     this.#destroyView(index)
                     return
                 }
@@ -4970,7 +5075,7 @@ export class Paginator extends HTMLElement {
             // corrupt scroll/page calculations.
             const { vertical } = getDirection(view.document)
             this.#directionCache.set(index, vertical)
-            if (vertical !== this.#vertical) {
+            if (vertical !== this.#verticalText) {
                 this.#destroyView(index)
                 return
             }
@@ -5098,10 +5203,10 @@ export class Paginator extends HTMLElement {
             const view = this.#views.get(index)
             if (view?.document) {
                 const { vertical } = getDirection(view.document)
-                directionChanged = vertical !== this.#vertical
+                directionChanged = vertical !== this.#verticalText
             }
         } else if (this.#directionCache.has(index)) {
-            directionChanged = this.#directionCache.get(index) !== this.#vertical
+            directionChanged = this.#directionCache.get(index) !== this.#verticalText
         }
         // When direction is unknown (not cached), #beforeRender will
         // detect and clean up stale views if a change actually occurs.
