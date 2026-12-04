@@ -236,11 +236,16 @@ export class View extends HTMLElement {
     history = new History()
     constructor() {
         super()
-        this.history.addEventListener('popstate', async ({ detail }) => {
-            // a book can resolve a target asynchronously (KF8's resolveHref)
-            const resolved = await this.resolveNavigation(detail.state)
-            this.renderer.goTo({ ...resolved, focus: true })
-        })
+        this.history.addEventListener('popstate', ({ detail }) =>
+            this.goToHistoryState(detail.state))
+    }
+    // Back and Forward land here: go to a history entry without pushing one.
+    // It resolves once the renderer has gone there, so a wrapper can tell when
+    // the jump ends.
+    async goToHistoryState(state) {
+        // a book can resolve a target asynchronously (KF8's resolveHref)
+        const resolved = await this.resolveNavigation(state)
+        await this.renderer.goTo({ ...resolved, focus: true })
     }
     async open(book) {
         if (typeof book === 'string'
