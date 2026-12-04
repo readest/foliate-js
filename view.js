@@ -680,13 +680,13 @@ export class View extends HTMLElement {
         this.#searchResults.set(index, list)
         // Add one annotation per unique CFI (a nearby-words match carries several
         // via `cfis`); dedupe so overlapping CFIs don't collide in #searchResults.
-        const addHighlights = (cfis, sink, sinkSeen) => {
+        const addHighlights = (cfis, sink, sinkSeen, draw = true) => {
             for (const cfi of cfis) {
                 if (sinkSeen.has(cfi)) continue
                 sinkSeen.add(cfi)
                 const item = { value: SEARCH_PREFIX + cfi }
                 sink.push(item)
-                this.addAnnotation(item)
+                if (draw) this.addAnnotation(item)
             }
         }
 
@@ -694,8 +694,14 @@ export class View extends HTMLElement {
             if (result.subitems){
                 const sectionList = []
                 const sectionSeen = new Set()
+                // Drawing a highlight resolves its CFI against the package
+                // document, which takes milliseconds in a book with thousands
+                // of sections. A section that isn't rendered draws its own
+                // from #searchResults when its overlay is created.
+                const rendered = this.renderer.getContents()
+                    .some(x => x.index === result.index && x.overlayer)
                 for (const item of result.subitems)
-                    addHighlights(item.cfis ?? [item.cfi], sectionList, sectionSeen)
+                    addHighlights(item.cfis ?? [item.cfi], sectionList, sectionSeen, rendered)
                 this.#searchResults.set(result.index, sectionList)
                 yield {
                     index: result.index,
