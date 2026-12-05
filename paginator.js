@@ -1544,18 +1544,52 @@ class View {
         // book marks each footnote with an inline <img>, so a volume kept in one
         // XHTML file reaches thousands of them and paged mode froze for minutes
         // (readest/readest#6155). Batched, the whole pass costs one layout.
-        const clippingHeights = new Map()
-        const getClippingHeight = parent => {
-            if (!clippingHeights.has(parent)) {
-                const { overflowY, paddingTop, paddingBottom } = doc.defaultView.getComputedStyle(parent)
-                const height = overflowY === 'hidden' || overflowY === 'clip'
-                    ? parent.clientHeight - parseFloat(paddingTop) - parseFloat(paddingBottom)
-                    : Infinity
-                clippingHeights.set(parent, height > 0 ? height : Infinity)
+        // The nearest ancestor that clips its overflow bounds an image just
+        // as the page does, and it need not be the image's parent: a figure
+        // can wrap the paragraph that holds the illustration.
+        const clippingAncestors = new Map()
+        const getClippingAncestor = el => {
+            let node = el.parentElement
+            while (node && node !== doc.body) {
+                if (!clippingAncestors.has(node)) {
+                    const { overflowY, paddingBottom, borderBottomWidth }
+                        = doc.defaultView.getComputedStyle(node)
+                    const clipping = overflowY === 'hidden' || overflowY === 'clip'
+                    clippingAncestors.set(node, clipping
+                        ? node.getBoundingClientRect().bottom
+                            - parseFloat(paddingBottom) - parseFloat(borderBottomWidth)
+                        : null)
+                }
+                const bottom = clippingAncestors.get(node)
+                if (bottom != null) return bottom
+                node = node.parentElement
             }
-            return clippingHeights.get(parent)
+            return null
+        }
+        // A height the book's stylesheet sets on the image sizes it just as
+        // an inline one does. Only an image already past its clipping
+        // ancestor needs the answer, so the rule walk stays rare.
+        const stylesheetHeight = el => {
+            let value = null
+            const visit = rules => {
+                for (const rule of rules) {
+                    if (rule.cssRules) visit(rule.cssRules)
+                    const height = rule.style
+                        && (rule.style.getPropertyValue('height')
+                            || rule.style.getPropertyValue('block-size'))
+                    if (!height || !rule.selectorText) continue
+                    try {
+                        if (el.matches(rule.selectorText)) value = height
+                    } catch { /* a selector this engine cannot parse */ }
+                }
+            }
+            for (const sheet of doc.styleSheets) {
+                try { visit(sheet.cssRules) } catch { /* a sheet we cannot read */ }
+            }
+            return value
         }
         const measured = []
+        let clipped = false
         for (const el of els) {
             // preserve max size if they are already set in CSS
             const { height: imageHeight, maxHeight, maxWidth, position, transform, marginLeft: elMarginLeft, marginRight: elMarginRight,
@@ -1563,23 +1597,34 @@ class View {
                 = doc.defaultView.getComputedStyle(el)
             // Preserve crops that explicitly size or offset the image.
             const authoredHeight = el.style.height || el.style.blockSize || el.getAttribute('height')
-            // A fluid height can need fitting even when the figure limits the width.
-            // For undeclared heights, keep smaller authored crops as they are.
-            const needsFitting = authoredHeight === 'auto'
-                || (!authoredHeight && parseFloat(imageHeight) >= availableHeight)
             // A leading margin or a transform shifts which part of the image is
             // shown. WebKit uses a negative trailing margin to keep image lines
             // together.
             const offset = parseFloat(elMarginTop) < 0 || transform !== 'none'
-            const clippingHeight = this.#column && !vertical && !applyFullscreen
-                && el.localName === 'img' && position === 'static' && needsFitting && !offset
-                ? getClippingHeight(el.parentElement) : Infinity
+            // An image shorter than the page can still stand taller than
+            // its clipping ancestor, at the width the ancestor gives it.
+            // Fit it when the book left its height to the aspect ratio.
+            let clippingHeight = Infinity
+            if (this.#column && !vertical && !applyFullscreen
+                && el.localName === 'img' && position === 'static' && !offset) {
+                const bottom = getClippingAncestor(el)
+                if (bottom != null) {
+                    const space = bottom
+                        - (el.getBoundingClientRect().top - (parseFloat(elMarginTop) || 0))
+                    const fluid = authoredHeight === 'auto'
+                        || (!authoredHeight && [null, 'auto'].includes(stylesheetHeight(el)))
+                    if (space > 0 && parseFloat(imageHeight) > space && fluid) {
+                        clippingHeight = space
+                        clipped = true
+                    }
+                }
+            }
             measured.push({ el, maxHeight, maxWidth, clippingHeight,
                 elMarginLeft, elMarginRight, elMarginTop, elMarginBottom })
         }
         // Keep refitting once a figure clipped: a restyle can turn its clipping
         // off and back on without a new layout.
-        if (this.#clippingImageSize || [...clippingHeights.values()].some(Number.isFinite))
+        if (this.#clippingImageSize || clipped)
             this.#clippingImageSize = [availableWidth, availableHeight]
         // The space above the first shown image in the flow, if it opens its
         // section
