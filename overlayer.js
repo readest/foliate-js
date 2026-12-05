@@ -17,7 +17,11 @@ const pageOf = (root, { left, top, right, bottom }) => {
 // off its neighbours, so a highlight drew a box per word, with gaps and
 // stepped edges between them (readest/readest#6578). Fold consecutive rects
 // of a line into one strip: a rect joins the line when it overlaps it across
-// the line and sits close along it. A comma or a note number joins however
+// the line by at least 40% of the smaller box and sits close along it. The
+// overlap share matters when the line height is smaller than the font box:
+// consecutive lines then overlap by a few pixels, and any-overlap joining
+// folded a two-line selection into one strip covering both lines in full
+// (readest/readest#8117). A comma or a note number joins however
 // small it is; a rect over twice the line's size, like a tall inline image,
 // starts its own, and so does the far cell of a table row. A rect never joins
 // across a float's edge: a drop cap spans the lines it floats beside, so
@@ -33,9 +37,11 @@ const mergeLineRects = (rects, vertical) => {
         if (line && line.page?.left === rect.page?.left && line.page?.top === rect.page?.top) {
             const big = Math.max(size(line), size(rect))
             const gap = Math.max(line[start], rect[start]) - Math.min(line[end], rect[end])
+            const overlap = Math.min(line[crossEnd], rect[crossEnd])
+                - Math.max(line[crossStart], rect[crossStart])
             sameLine = line.float === rect.float
                 && size(rect) < 2 * size(line) && gap > -big && gap < 2 * big
-                && Math.min(line[crossEnd], rect[crossEnd]) > Math.max(line[crossStart], rect[crossStart])
+                && overlap >= 0.4 * Math.min(size(line), size(rect))
         }
         if (!sameLine) {
             merged.push({ ...rect })
