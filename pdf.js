@@ -852,14 +852,16 @@ const watchFrame = (page, doc) => {
     if (watchedDocs.has(doc) || !doc.defaultView) return
     watchedDocs.add(doc)
     frameCounts.set(page, (frameCounts.get(page) ?? 0) + 1)
-    doc.defaultView.addEventListener('pagehide', () => {
+    doc.defaultView.addEventListener('pagehide', e => {
+        // A frame put in the back/forward cache is shown again on Back.
+        if (e.persisted || !watchedDocs.delete(doc)) return
         activeRenderTasks.get(doc)?.cancel()
         dropDetail(doc)
         const count = frameCounts.get(page) - 1
         if (count) return frameCounts.set(page, count)
         frameCounts.delete(page)
         page.cleanup()
-    }, { once: true })
+    })
 }
 
 const render = async (page, doc, zoom, pageColors) => {
