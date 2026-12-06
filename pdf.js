@@ -840,8 +840,33 @@ const getRenderOperatorList = (page, renderTask) => {
             if (task.task === renderTask) return operatorList
 }
 
+// pdf.js keeps a page's decoded images until `page.cleanup()`, and the page
+// cache below holds 16 pages. A scanned page decodes to a full-size bitmap,
+// about 50 MB for a 4080x3007 scan, so 16 of them got the Android WebView
+// killed in the background (readest #8358). Hold them only while a frame
+// shows the page: when the reader drops a frame, stop drawing into it and
+// release the page once no other frame shows it.
+const frameCounts = new Map()
+const watchedDocs = new WeakSet()
+const watchFrame = (page, doc) => {
+    if (watchedDocs.has(doc) || !doc.defaultView) return
+    watchedDocs.add(doc)
+    frameCounts.set(page, (frameCounts.get(page) ?? 0) + 1)
+    doc.defaultView.addEventListener('pagehide', e => {
+        // A frame put in the back/forward cache is shown again on Back.
+        if (e.persisted || !watchedDocs.delete(doc)) return
+        activeRenderTasks.get(doc)?.cancel()
+        dropDetail(doc)
+        const count = frameCounts.get(page) - 1
+        if (count) return frameCounts.set(page, count)
+        frameCounts.delete(page)
+        page.cleanup()
+    })
+}
+
 const render = async (page, doc, zoom, pageColors) => {
     if (!doc) return
+    watchFrame(page, doc)
 
     // Rendering tears the text layer down and builds it again, which detaches
     // every Range held into it -- the sentence ranges TTS is reading from, and
@@ -1123,7 +1148,8 @@ const makeTOCItem = async (item, pdf) => {
 
 // Cache of decoded pdf.js page objects and their rendered HTML blobs. These are
 // cheap (page metadata + a small blob URL, not the large canvas bitmap, which
-// lives in the visible iframe) so this can comfortably exceed the live-canvas
+// lives in the visible iframe, nor the page's decoded images, which are
+// released with its last frame) so this can comfortably exceed the live-canvas
 // cap in fixed-layout's scroll mode, sparing a re-parse when the reader scrolls
 // back over a recently seen page.
 const MAX_CACHED_PAGES = 16

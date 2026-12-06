@@ -355,6 +355,12 @@ export class FixedLayout extends HTMLElement {
     // bound it would start a full-resolution render for every one, thrashing the
     // main thread and spiking memory. Nearest-to-viewport pages load first.
     #scrollMaxConcurrent = 3
+    // A PDF page draws itself after its frame loads, and pdf.js builds every
+    // page on one worker thread, so pages drawn side by side only delay the
+    // one in view: opening a scanned book drew it ninth, ten seconds in on a
+    // tablet (readest #8358). Once a page turns out to draw itself, pages load
+    // one at a time, each holding its slot until drawn.
+    #scrollDrawsPages = false
     #scrollLoadingCount = 0
     #scrollIdleTimer = null
     #scrollCurrentIndex = -1
@@ -1171,7 +1177,7 @@ export class FixedLayout extends HTMLElement {
             pages: this.#scrollPages,
             currentIndex,
             maxLoaded: this.#scrollMaxLoaded,
-            maxConcurrent: this.#scrollMaxConcurrent,
+            maxConcurrent: this.#scrollDrawsPages ? 1 : this.#scrollMaxConcurrent,
             loadingCount: this.#scrollLoadingCount,
         })
         for (const index of evict) this.#teardownScrollPage(this.#scrollPages[index])
@@ -1336,6 +1342,7 @@ export class FixedLayout extends HTMLElement {
             if (!src) { pageData.state = 'error'; return }
 
             const frame = await this.#createScrollFrame(pageData, src)
+            this.#scrollDrawsPages = !!frame.onZoom
             // Bail if cancelled during frame creation
             if (this.#scrollLoadGen.get(pageData.index) !== gen || !this.#scrollMode) {
                 frame.element?.remove()
@@ -1405,6 +1412,8 @@ export class FixedLayout extends HTMLElement {
                     if (delta) this.scrollBy({ left: delta.left, behavior: 'auto' })
                 }, { passive: true })
             }
+            // See #scrollDrawsPages. A failed draw leaves the page loaded.
+            await frame.rendered?.catch(() => {})
         } catch (e) {
             console.warn('Failed to load scroll page', pageData.index, e)
             // Terminal state: leaving it 'idle' would let the post-completion
