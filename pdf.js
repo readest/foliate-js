@@ -1169,6 +1169,12 @@ export const makePDF = async file => {
         ...(isMobileWebView()
             ? { canvasMaxAreaInBytes: MAX_IMAGE_BYTES, useWorkerFetch: false }
             : {}),
+        // Android has none of the system fonts pdf.js tries for a standard font
+        // the PDF doesn't embed (Times New Roman, Arial...), so it would fall
+        // back to a wider generic font squeezed into the PDF's glyph widths.
+        // Draw them from pdf.js' bundled fonts instead, as its own viewer does
+        // on Android (pdf.js #18210; readest #8356).
+        ...(/Android/.test(navigator.userAgent) ? { useSystemFonts: false } : {}),
     })
     const pdf = await loadingTask.promise
 
