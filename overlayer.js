@@ -22,6 +22,10 @@ const pageOf = (root, { left, top, right, bottom }) => {
 // starts its own, and so does the far cell of a table row. A rect never joins
 // across a float's edge: a drop cap spans the lines it floats beside, so
 // joining it with the first line painted over the next (readest/readest#8178).
+// Nor does it join a line it overlaps by less than 40% of the smaller box:
+// with tight line spacing the boxes of consecutive lines overlap a little, so
+// a selection whose end on the second line sat near its start on the first
+// painted both lines in full (readest/readest#8117).
 const mergeLineRects = (rects, vertical) => {
     const [start, end, crossStart, crossEnd] = vertical
         ? ['top', 'bottom', 'left', 'right'] : ['left', 'right', 'top', 'bottom']
@@ -33,9 +37,11 @@ const mergeLineRects = (rects, vertical) => {
         if (line && line.page?.left === rect.page?.left && line.page?.top === rect.page?.top) {
             const big = Math.max(size(line), size(rect))
             const gap = Math.max(line[start], rect[start]) - Math.min(line[end], rect[end])
+            const overlap = Math.min(line[crossEnd], rect[crossEnd])
+                - Math.max(line[crossStart], rect[crossStart])
             sameLine = line.float === rect.float
                 && size(rect) < 2 * size(line) && gap > -big && gap < 2 * big
-                && Math.min(line[crossEnd], rect[crossEnd]) > Math.max(line[crossStart], rect[crossStart])
+                && overlap >= 0.4 * Math.min(size(line), size(rect))
         }
         if (!sameLine) {
             merged.push({ ...rect })
