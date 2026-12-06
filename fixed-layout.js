@@ -66,7 +66,8 @@ export const captureScrollModeAnchor = (pages, scrollPos, fallbackIndex = -1) =>
     // gap before it, or a fraction of a pixel short of its start once Android
     // WebView rounds a jump's offset to device pixels. Falling back to the
     // reader's page there moved the reader a page on every page load
-    // (readest #8358). The offset before a page is kept, so it restores as is.
+    // (readest #8358). The offset before a page is kept as a negative
+    // fraction of it, so it restores in place while the page keeps its size.
     const currentPage = pages.find(page =>
         page.size > 0 && scrollPos < page.start + page.size)
         ?? fallbackPage
