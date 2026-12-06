@@ -62,10 +62,14 @@ const clamp = (value, min, max) => Math.min(max, Math.max(min, value))
 
 export const captureScrollModeAnchor = (pages, scrollPos, fallbackIndex = -1) => {
     const fallbackPage = pages.find(page => page.index === fallbackIndex)
+    // The page at the position, or the next one when the position sits in the
+    // gap before it, or a fraction of a pixel short of its start once Android
+    // WebView rounds a jump's offset to device pixels. Falling back to the
+    // reader's page there moved the reader a page on every page load
+    // (readest #8358). The offset before a page is kept as a negative
+    // fraction of it, so it restores in place while the page keeps its size.
     const currentPage = pages.find(page =>
-        page.size > 0
-        && scrollPos >= page.start
-        && scrollPos < page.start + page.size)
+        page.size > 0 && scrollPos < page.start + page.size)
         ?? fallbackPage
         ?? pages.find(page => page.size > 0)
 
@@ -73,7 +77,7 @@ export const captureScrollModeAnchor = (pages, scrollPos, fallbackIndex = -1) =>
     return {
         index: currentPage.index,
         fraction: currentPage.size > 0
-            ? clamp((scrollPos - currentPage.start) / currentPage.size, 0, 1)
+            ? Math.min((scrollPos - currentPage.start) / currentPage.size, 1)
             : 0,
         scrollPos,
     }
