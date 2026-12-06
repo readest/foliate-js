@@ -327,6 +327,8 @@ export class FixedLayout extends HTMLElement {
     #pageTurn = null
     #destroyed = false
     #layoutBox = null
+    // Border box of the last committed layout, for #holdScale.
+    #zoomBox = null
     #prerenderedSpreads = new Map()
     #spreadAccessTime = new Map()
     #spreadAccessTick = 0
@@ -743,6 +745,58 @@ export class FixedLayout extends HTMLElement {
             }
         })
     }
+    // The view box the scale factor applies to. A reader saves it with the
+    // zoom and hands it back before the book opens, so a manual zoom keeps
+    // its glyph size from one session to the next.
+    get zoomBox() {
+        return this.#zoomBox
+    }
+    set zoomBox(box) {
+        this.#zoomBox = box
+    }
+    // With a manual zoom (a scale factor other than 1), a resize keeps the
+    // glyphs at their size on screen: the scale factor takes up the change in
+    // the fit scale. At 1 (plain Fit Page / Fit Width) the page re-fits. The
+    // fit is compared from the border box (`fitAt`), so a scrollbar coming or
+    // going never moves the zoom. A 'zoom-box' event (detail: the box and the
+    // scale factor in percent) reports each new box. Returns the scale factor
+    // to render at.
+    #holdScale(fitAt) {
+        const { width, height } = this.getBoundingClientRect()
+        const last = this.#zoomBox
+        if (last?.width === width && last?.height === height) return this.#scaleFactor
+        this.#zoomBox = { width, height }
+        if (last && this.#scaleFactor !== 1)
+            this.#scaleFactor *= fitAt(last) / fitAt(this.#zoomBox) || 1
+        this.dispatchEvent(new CustomEvent('zoom-box', {
+            detail: { width, height, scaleFactor: this.#scaleFactor * 100 },
+        }))
+        return this.#scaleFactor
+    }
+    // for unfolded devices with slightly taller height than width also use landscape layout
+    #isPortrait({ width, height }) {
+        return this.spread !== 'both' && this.spread !== 'portrait' && height > width * 1.2
+    }
+    // The scale fitting the shown page or spread in a box of this size.
+    #fitScale({ left, right, center, target }, portrait, width, height) {
+        if (typeof this.#zoom === 'number' && !isNaN(this.#zoom)) return this.#zoom
+        const blankWidth = left.width ?? right.width ?? 0
+        const blankHeight = left.height ?? right.height ?? 0
+        return (this.#zoom === 'fit-width'
+            ? (portrait || center
+                ? width / (target.width ?? blankWidth)
+                : width / ((left.width ?? blankWidth) + (right.width ?? blankWidth)))
+            : (portrait || center
+                ? Math.min(
+                    width / (target.width ?? blankWidth),
+                    height / (target.height ?? blankHeight))
+                : Math.min(
+                    width / ((left.width ?? blankWidth) + (right.width ?? blankWidth)),
+                    height / Math.max(
+                        left.height ?? blankHeight,
+                        right.height ?? blankHeight)))
+        ) || 1
+    }
     #render(side = this.#side, pageTurn = false, preview = null,
         scaleFactor = preview ? this.#pageTurnScaleFactor : this.#scaleFactor) {
         if (this.#pageTurn && !preview) {
@@ -768,33 +822,18 @@ export class FixedLayout extends HTMLElement {
         const target = side === 'left' ? left : right
         const { width, height } = this.getBoundingClientRect()
         if (!preview) this.#layoutBox = { width, height }
-        // for unfolded devices with slightly taller height than width also use landscape layout
-        const portrait = this.spread !== 'both' && this.spread !== 'portrait'
-            && height > width * 1.2
+        const portrait = this.#isPortrait({ width, height })
         if (!preview) this.#portrait = portrait
         const blankWidth = left.width ?? right.width ?? 0
         const blankHeight = left.height ?? right.height ?? 0
         // Fit to the client box: a page taller than the view gets a classic
         // scrollbar, which takes its room from the border box.
         const { clientWidth, clientHeight } = this
+        const pages = { left, right, center, target }
+        let scale = this.#fitScale(pages, portrait, clientWidth, clientHeight)
 
-        let scale = typeof this.#zoom === 'number' && !isNaN(this.#zoom)
-            ? this.#zoom
-            : (this.#zoom === 'fit-width'
-                ? (portrait || center
-                    ? clientWidth / (target.width ?? blankWidth)
-                    : clientWidth / ((left.width ?? blankWidth) + (right.width ?? blankWidth)))
-                : (portrait || center
-                    ? Math.min(
-                        clientWidth / (target.width ?? blankWidth),
-                        clientHeight / (target.height ?? blankHeight))
-                    : Math.min(
-                        clientWidth / ((left.width ?? blankWidth) + (right.width ?? blankWidth)),
-                        clientHeight / Math.max(
-                            left.height ?? blankHeight,
-                            right.height ?? blankHeight)))
-            ) || 1
-
+        if (!preview) scaleFactor = this.#holdScale(box =>
+            this.#fitScale(pages, this.#isPortrait(box), box.width, box.height))
         scale *= scaleFactor
         if (!preview) this.#totalScaleFactor = scale
 
@@ -1450,6 +1489,9 @@ export class FixedLayout extends HTMLElement {
         // room from the border box, and pages that fill it overflow sideways.
         const { clientWidth: hostWidth, clientHeight: hostHeight } = this
         if (!this.#scrollContainer || !(this.#scrollHorizontal ? hostHeight : hostWidth)) return
+        // Every page fits the strip's cross axis, so that length stands in for
+        // the fit scale.
+        this.#holdScale(box => this.#scrollHorizontal ? box.height : box.width)
         // A pinch commit restores the viewport-centre anchor (both axes) so the
         // zoom lands exactly where the live preview showed it; every other
         // re-render keeps the reader's vertical position via the top anchor.
