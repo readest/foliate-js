@@ -22,27 +22,31 @@ const pageOf = (root, { left, top, right, bottom }) => {
 // starts its own, and so does the far cell of a table row. A rect never joins
 // across a float's edge: a drop cap spans the lines it floats beside, so
 // joining it with the first line painted over the next (readest/readest#8178).
-// Nor does it join a line it overlaps by less than 40% of the smaller box:
-// with tight line spacing the boxes of consecutive lines overlap a little, so
-// a selection whose end on the second line sat near its start on the first
-// painted both lines in full (readest/readest#8117).
+// Nor does a rect join when it is the same size as the rect before it but not
+// level with it. Boxes in one font are all one size, and with line spacing
+// tighter than the font's box, consecutive lines overlap (by over half the
+// box for Noto Sans Arabic at line spacing 1.2), so a selection whose end on
+// the second line sat near its start on the first painted both lines in full
+// (readest/readest#8117).
 const mergeLineRects = (rects, vertical) => {
     const [start, end, crossStart, crossEnd] = vertical
         ? ['top', 'bottom', 'left', 'right'] : ['left', 'right', 'top', 'bottom']
     const size = r => Math.max(r[crossEnd] - r[crossStart], 1)
     const merged = []
+    let prev
     for (const rect of rects) {
         const line = merged[merged.length - 1]
         let sameLine = false
         if (line && line.page?.left === rect.page?.left && line.page?.top === rect.page?.top) {
             const big = Math.max(size(line), size(rect))
             const gap = Math.max(line[start], rect[start]) - Math.min(line[end], rect[end])
-            const overlap = Math.min(line[crossEnd], rect[crossEnd])
-                - Math.max(line[crossStart], rect[crossStart])
+            const twin = Math.abs(size(rect) - size(prev)) < 0.01
             sameLine = line.float === rect.float
                 && size(rect) < 2 * size(line) && gap > -big && gap < 2 * big
-                && overlap >= 0.4 * Math.min(size(line), size(rect))
+                && Math.min(line[crossEnd], rect[crossEnd]) > Math.max(line[crossStart], rect[crossStart])
+                && !(twin && Math.abs(rect[crossStart] - prev[crossStart]) > size(rect) / 4)
         }
+        prev = rect
         if (!sameLine) {
             merged.push({ ...rect })
             continue
