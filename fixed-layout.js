@@ -842,7 +842,9 @@ export class FixedLayout extends HTMLElement {
         const pages = { left, right, center, target }
         let scale = this.#fitScale(pages, portrait, clientWidth, clientHeight)
 
-        if (!preview) scaleFactor = this.#holdScale(box =>
+        // A page turn clears the shown pages while the next ones load: with no
+        // page size to fit, the hold waits for them.
+        if (!preview && (target.width ?? blankWidth)) scaleFactor = this.#holdScale(box =>
             this.#fitScale(pages, this.#isPortrait(box), box.width, box.height))
         scale *= scaleFactor
         if (!preview) this.#totalScaleFactor = scale
