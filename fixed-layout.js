@@ -570,7 +570,10 @@ export class FixedLayout extends HTMLElement {
         this.#observer.observe(this)
     }
     attributeChangedCallback(name, oldValue, value) {
-        if (oldValue === value) return
+        // A resize can move the scale factor off its attribute (#holdScale),
+        // so a scale factor is compared with the one in use.
+        if (name === 'scale-factor' ? parseFloat(value) / 100 === this.#scaleFactor
+            : oldValue === value) return
         if (this.#pageTurn && !this.#pageTurn.committing) this.cancelPageTurn()
         switch (name) {
             case 'zoom':
@@ -754,15 +757,22 @@ export class FixedLayout extends HTMLElement {
     set zoomBox(box) {
         this.#zoomBox = box
     }
+    // The scale factor in use, in percent: a resize can move it off the
+    // 'scale-factor' attribute.
+    get scaleFactor() {
+        return this.#scaleFactor * 100
+    }
     // With a manual zoom (a scale factor other than 1), a resize keeps the
     // glyphs at their size on screen: the scale factor takes up the change in
     // the fit scale. At 1 (plain Fit Page / Fit Width) the page re-fits. The
     // fit is compared from the border box (`fitAt`), so a scrollbar coming or
     // going never moves the zoom. A 'zoom-box' event (detail: the box and the
-    // scale factor in percent) reports each new box. Returns the scale factor
-    // to render at.
+    // scale factor in percent) reports each new box. A hidden view (0×0) has
+    // no fit to hold against and is skipped. Returns the scale factor to
+    // render at.
     #holdScale(fitAt) {
         const { width, height } = this.getBoundingClientRect()
+        if (!width || !height) return this.#scaleFactor
         const last = this.#zoomBox
         if (last?.width === width && last?.height === height) return this.#scaleFactor
         this.#zoomBox = { width, height }
