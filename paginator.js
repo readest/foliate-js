@@ -1289,7 +1289,7 @@ class View {
     }
     #finishColumns(availableWidth, availableHeight) {
         this.setImageSize(availableWidth, availableHeight)
-        this.#demoteUnfragmentableBoxes(availableHeight)
+        this.#demoteUnfragmentableBoxes(availableWidth, availableHeight)
         // a break the new styles no longer apply mustn't keep its spacers
         this.#removeSpacers()
         if (this.#columnCount > 1) this.#breakTargets = this.#findBreakTargets()
@@ -1508,10 +1508,20 @@ class View {
     // it: one the book sized to the viewport (a 100vh cover wrapper) has
     // nothing to lose, and breaking it would add a page holding an empty
     // strip. auto and scroll are left alone: those boxes are meant to scroll.
-    #demoteUnfragmentableBoxes(availableHeight) {
+    //
+    // A vertical book in a landscape spread pages across, so its pages break
+    // along the horizontal axis: there a box wider than the page runs over the
+    // pages after it and the text that follows is laid on top of it. That
+    // doesn't overflow the root, so the scan runs on every layout there.
+    #demoteUnfragmentableBoxes(availableWidth, availableHeight) {
         const doc = this.document
         const root = doc?.documentElement
-        if (!root || root.scrollHeight <= root.clientHeight + 1) return
+        if (!root) return
+        const across = Boolean(this.#across)
+        if (!across && root.scrollHeight <= root.clientHeight + 1) return
+        const tooBig = across
+            ? rect => rect.width > availableWidth
+            : rect => rect.height > availableHeight
         const view = doc.defaultView
         const fragmentable = {
             'inline-block': 'block',
@@ -1528,11 +1538,12 @@ class View {
             const replacement = fragmentable[display]
             const clips = overflowX === 'hidden' && overflowY === 'hidden'
             if (!replacement && !clips) continue
-            if (el.getBoundingClientRect().height <= availableHeight) continue
+            if (!tooBig(el.getBoundingClientRect())) continue
             if (replacement) setStylesImportant(el, { display: replacement })
             if (!clips) continue
             range.selectNodeContents(el)
-            if (range.getBoundingClientRect().bottom <= pageBottom) continue
+            const content = range.getBoundingClientRect()
+            if (across ? !tooBig(content) : content.bottom <= pageBottom) continue
             const context = ownContext[replacement ?? display]
             setStylesImportant(el, { overflow: 'clip', ...(context && { display: context }) })
         }
