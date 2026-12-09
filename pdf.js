@@ -20,6 +20,20 @@ const loadPDFJS = async () => {
     return pdfjsLibPromise
 }
 
+// pdf.js draws a page a slice at a time, each slice in an animation frame. A
+// hidden page (screen off, background tab) runs no animation frames, so a page
+// turn waited until the app was shown, and Read Aloud with it (readest #8533).
+// Draw without frames while hidden, as pdf.js does when printing. The flag is
+// private: should pdf.js drop it, pages still draw, only not while hidden.
+const startRender = (page, params) => {
+    const task = page.render(params)
+    const internal = task._internalRenderTask
+    if (internal) Object.defineProperty(internal, '_useRequestAnimationFrame', {
+        get: () => !document.hidden,
+    })
+    return task
+}
+
 const DC_NS = 'http://purl.org/dc/elements/1.1/'
 const RDF_NS = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#'
 const CALIBRE_NS = 'http://calibre-ebook.com/xmp-namespace'
@@ -571,7 +585,7 @@ const updateDetail = async doc => {
     })
     const viewport = page.getViewport({ scale: zoom * dpr,
         offsetX: -left * dpr, offsetY: -top * dpr })
-    const task = page.render({ canvasContext: canvas.getContext('2d'), viewport })
+    const task = startRender(page, { canvasContext: canvas.getContext('2d'), viewport })
     const detail = { key, source, canvas, task }
     details.set(doc, detail)
     try {
@@ -825,7 +839,7 @@ const renderRegion = async (page, scale, [x0, y0, x1, y1]) => {
     canvas.height = Math.ceil(y1) - y
     const viewport = page.getViewport({ scale, offsetX: -x, offsetY: -y })
     try {
-        await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise
+        await startRender(page, { canvasContext: canvas.getContext('2d'), viewport }).promise
         return await new Promise(resolve => canvas.toBlob(resolve))
     } finally {
         canvas.width = canvas.height = 0
@@ -942,7 +956,7 @@ const render = async (page, doc, zoom, pageColors) => {
         canvas.style.height = `${displayViewport.height}px`
     }
     const canvasContext = canvas.getContext('2d')
-    const renderTask = page.render({ canvasContext, viewport: renderViewport })
+    const renderTask = startRender(page, { canvasContext, viewport: renderViewport })
     activeRenderTasks.set(doc, renderTask)
     const colorMatrix = pageColors && getPageColorMatrix(pageColors)
     const operatorList = getRenderOperatorList(page, renderTask)
@@ -1070,7 +1084,7 @@ const renderPage = async (page, getImageBlob) => {
         canvas.height = viewport.height
         canvas.width = viewport.width
         const canvasContext = canvas.getContext('2d')
-        await page.render({ canvasContext, viewport }).promise
+        await startRender(page, { canvasContext, viewport }).promise
         return new Promise(resolve => canvas.toBlob(blob => {
             // Release canvas bitmap memory after extracting the blob
             canvas.width = 0
@@ -1359,7 +1373,7 @@ export const makePDF = async file => {
         canvas.width = Math.ceil(viewport.width)
         canvas.height = Math.ceil(viewport.height)
         try {
-            await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise
+            await startRender(page, { canvasContext: canvas.getContext('2d'), viewport }).promise
         } catch (e) {
             canvas.width = 0
             canvas.height = 0
