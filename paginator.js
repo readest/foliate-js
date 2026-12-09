@@ -1502,9 +1502,12 @@ class View {
     // breaks across columns either, so a book that styles its blockquotes that
     // way (to contain a floated figure) loses the end of every quote taller than
     // the page (readest/readest#8528). `overflow: clip` clips the same box
-    // without being a scroll container, and `display: flow-root` keeps the
-    // formatting context hidden gave a block, so its floats and margins stay
-    // inside. auto and scroll are left alone: those boxes are meant to scroll.
+    // without being a scroll container, and a flow-root display keeps the
+    // formatting context hidden gave a block or list item, so its floats and
+    // margins stay inside. Only a box whose content runs past the page needs
+    // it: one the book sized to the viewport (a 100vh cover wrapper) has
+    // nothing to lose, and breaking it would add a page holding an empty
+    // strip. auto and scroll are left alone: those boxes are meant to scroll.
     #demoteUnfragmentableBoxes(availableHeight) {
         const doc = this.document
         const root = doc?.documentElement
@@ -1516,24 +1519,23 @@ class View {
             'inline-grid': 'grid',
             'inline-table': 'table',
         }
-        // Measure every box before restyling any, so the section lays out
-        // once rather than once per box.
-        const demotions = []
+        const ownContext = { 'block': 'flow-root', 'list-item': 'flow-root list-item' }
+        const pageBottom = root.getBoundingClientRect().bottom
+            - parseFloat(view.getComputedStyle(root).paddingBottom)
+        const range = doc.createRange()
         for (const el of doc.body.querySelectorAll('*')) {
             const { display, overflowX, overflowY } = view.getComputedStyle(el)
             const replacement = fragmentable[display]
             const clips = overflowX === 'hidden' && overflowY === 'hidden'
             if (!replacement && !clips) continue
             if (el.getBoundingClientRect().height <= availableHeight) continue
-            const styles = {}
-            if (replacement) styles.display = replacement
-            if (clips) {
-                styles.overflow = 'clip'
-                if ((replacement ?? display) === 'block') styles.display = 'flow-root'
-            }
-            demotions.push([el, styles])
+            if (replacement) setStylesImportant(el, { display: replacement })
+            if (!clips) continue
+            range.selectNodeContents(el)
+            if (range.getBoundingClientRect().bottom <= pageBottom) continue
+            const context = ownContext[replacement ?? display]
+            setStylesImportant(el, { overflow: 'clip', ...(context && { display: context }) })
         }
-        for (const [el, styles] of demotions) setStylesImportant(el, styles)
     }
     setImageSize(availableWidth, availableHeight) {
         const { width, height, marginTop, marginRight, marginBottom, marginLeft } = this.#layout
