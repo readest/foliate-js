@@ -23,14 +23,26 @@ const loadPDFJS = async () => {
 // pdf.js draws a page a slice at a time, each slice in an animation frame. A
 // hidden page (screen off, background tab) runs no animation frames, so a page
 // turn waited until the app was shown, and Read Aloud with it (readest #8533).
-// Draw without frames while hidden, as pdf.js does when printing. The flag is
-// private: should pdf.js drop it, pages still draw, only not while hidden.
+// Wait for the frame here instead: a slice draws on the next frame, or at once
+// when the page is hidden or hides while it waits. The flag is private: should
+// pdf.js drop it, pages draw on its own frames, only not while hidden.
+const drawNextSlice = draw => {
+    if (document.hidden) return draw()
+    const go = () => {
+        cancelAnimationFrame(frame)
+        document.removeEventListener('visibilitychange', go)
+        draw()
+    }
+    const frame = requestAnimationFrame(go)
+    document.addEventListener('visibilitychange', go)
+}
 const startRender = (page, params) => {
     const task = page.render(params)
     const internal = task._internalRenderTask
-    if (internal) Object.defineProperty(internal, '_useRequestAnimationFrame', {
-        get: () => !document.hidden,
-    })
+    if (internal?._useRequestAnimationFrame) {
+        internal._useRequestAnimationFrame = false
+        task.onContinue = drawNextSlice
+    }
     return task
 }
 
