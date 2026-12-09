@@ -1497,6 +1497,14 @@ class View {
     // boxes to their fragmentable block-level equivalents so the content
     // paginates normally. The querySelectorAll scan only runs when the document
     // actually overflows its column, which is the (rare) bug case.
+    //
+    // `overflow: hidden` does the same: it makes a scroll container, which never
+    // breaks across columns either, so a book that styles its blockquotes that
+    // way (to contain a floated figure) loses the end of every quote taller than
+    // the page (readest/readest#8528). `overflow: clip` clips the same box
+    // without being a scroll container, and `display: flow-root` keeps the
+    // formatting context hidden gave a block, so its floats and margins stay
+    // inside. auto and scroll are left alone: those boxes are meant to scroll.
     #demoteUnfragmentableBoxes(availableHeight) {
         const doc = this.document
         const root = doc?.documentElement
@@ -1508,11 +1516,24 @@ class View {
             'inline-grid': 'grid',
             'inline-table': 'table',
         }
+        // Measure every box before restyling any, so the section lays out
+        // once rather than once per box.
+        const demotions = []
         for (const el of doc.body.querySelectorAll('*')) {
-            const replacement = fragmentable[view.getComputedStyle(el).display]
-            if (replacement && el.getBoundingClientRect().height > availableHeight)
-                setStylesImportant(el, { display: replacement })
+            const { display, overflowX, overflowY } = view.getComputedStyle(el)
+            const replacement = fragmentable[display]
+            const clips = overflowX === 'hidden' && overflowY === 'hidden'
+            if (!replacement && !clips) continue
+            if (el.getBoundingClientRect().height <= availableHeight) continue
+            const styles = {}
+            if (replacement) styles.display = replacement
+            if (clips) {
+                styles.overflow = 'clip'
+                if ((replacement ?? display) === 'block') styles.display = 'flow-root'
+            }
+            demotions.push([el, styles])
         }
+        for (const [el, styles] of demotions) setStylesImportant(el, styles)
     }
     setImageSize(availableWidth, availableHeight) {
         const { width, height, marginTop, marginRight, marginBottom, marginLeft } = this.#layout
