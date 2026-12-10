@@ -240,15 +240,19 @@ const getFontScale = doc => {
 // and a selection across lines gets boxes at the page edge that the reader
 // anchors its popup and handles to (readest #7505). Wrapped in a positioned
 // span, a <br> leaves that flow and sits at the end of its line, and it still
-// breaks the line in copied text. Measured after the text layer is laid out;
+// breaks the line in copied text. Measured after the text layer is laid out,
+// so a layer built while hidden gets them at its first render with a size;
 // a rotated page keeps pdf.js's layout.
 const placeLineBreaks = container => {
+    if (container.querySelector('.endOfLine')) return
     const box = container.getBoundingClientRect()
     if (!box.width || !box.height || Number(container.dataset.mainRotation)) return
     const breaks = []
     for (const br of container.querySelectorAll('br')) {
         let line = br.previousElementSibling
-        while (line?.localName === 'br') line = line.previousElementSibling
+        // Skip other breaks, and the marker a selection moves to a line's end
+        while (line?.localName === 'br' || line?.className === 'endOfContent')
+            line = line.previousElementSibling
         const rect = line?.getBoundingClientRect()
         const x = !rect ? box.left
             : getComputedStyle(line).direction === 'rtl' ? rect.left : rect.right
@@ -273,8 +277,10 @@ const pendingPageRenders = new WeakMap()
 // Generation counter per document to detect stale renders after async gaps
 const renderGenerations = new WeakMap()
 // What each document was last rendered for, so an identical re-render can be
-// skipped instead of rebuilding the text layer (see `render`)
+// skipped instead of drawn again (see `render`)
 const renderedFor = new WeakMap()
+// The text layer built for each document, rescaled instead of rebuilt
+const textLayers = new WeakMap()
 
 // Set up panning and selection event handlers once per iframe document
 export const setupPanningEvents = (doc) => {
@@ -894,13 +900,10 @@ const render = async (page, doc, zoom, pageColors) => {
     if (!doc) return
     watchFrame(page, doc)
 
-    // Rendering tears the text layer down and builds it again, which detaches
-    // every Range held into it -- the sentence ranges TTS is reading from, and
-    // anything anchored for selection or highlighting. fixed-layout re-renders
-    // from a ResizeObserver on any layout change, including the one a page turn
-    // itself causes, so the same page gets rendered twice per turn and the
-    // second pass kills the ranges TTS just built (readest #6071). Skip the work
-    // when nothing that affects the output has changed.
+    // fixed-layout re-renders from a ResizeObserver on any layout change,
+    // including the one a page turn itself causes, so the same page gets
+    // rendered twice per turn (readest #6071). Skip the work when nothing that
+    // affects the output has changed.
     const signature = [zoom, pageColors?.background, pageColors?.foreground,
         pageColors?.keepImages, getFontScale(doc)].join('|')
     const rendered = renderedFor.get(doc)
@@ -1027,19 +1030,35 @@ const render = async (page, doc, zoom, pageColors) => {
         return rect ? () => renderRegion(page, renderScale, rect) : null
     }
 
-    // Clear text layer before re-rendering to prevent DOM accumulation
+    // Build the text layer once per page and rescale it on later renders. A
+    // rebuild detaches every Range held into it, so a resize, rotation or zoom
+    // made TTS skip the rest of the page it was reading.
     const container = doc.querySelector('.textLayer')
-    container.replaceChildren()
-    const textLayer = new pdfjsLib.TextLayer({
-        textContentSource: await page.streamTextContent(),
-        container, viewport: displayViewport,
-    })
-    await textLayer.render()
+    const kept = textLayers.get(doc)
+    const rebuild = kept?.page !== page || kept.building
+    if (!rebuild) kept.textLayer.update({ viewport: displayViewport })
+    else {
+        // A text layer still streaming in would add its text to this one
+        if (kept?.building) kept.textLayer.cancel()
+        // Clear text layer before re-rendering to prevent DOM accumulation
+        container.replaceChildren()
+        const textLayer = new pdfjsLib.TextLayer({
+            textContentSource: await page.streamTextContent(),
+            container, viewport: displayViewport,
+        })
+        const built = { page, textLayer, building: true }
+        textLayers.set(doc, built)
+        // A newer render cancels this one's stream, which rejects
+        await textLayer.render().catch(e => {
+            if (renderGenerations.get(doc) === generation) throw e
+        })
 
-    // Bail out if superseded after async text layer render
-    if (renderGenerations.get(doc) !== generation) {
-        forget()
-        return
+        // Bail out if superseded after async text layer render
+        if (renderGenerations.get(doc) !== generation) {
+            forget()
+            return
+        }
+        built.building = false
     }
 
     // Counteract the OS font-size accessibility scaling on the text layer's glyph
@@ -1050,24 +1069,25 @@ const render = async (page, doc, zoom, pageColors) => {
     if (fontScale !== 1) container.style.setProperty('--text-scale-factor',
         `calc(var(--total-scale-factor) * var(--min-font-size) / ${fontScale})`)
     placeLineBreaks(container)
+    if (rebuild) {
+        // hide "offscreen" canvases appended to document when rendering text layer
+        // https://github.com/mozilla/pdf.js/blob/642b9a5ae67ef642b9a8808fd9efd447e8c350e2/web/pdf_viewer.css#L51-L58
+        for (const hiddenCanvas of document.querySelectorAll('.hiddenCanvasElement'))
+            Object.assign(hiddenCanvas.style, {
+                position: 'absolute',
+                top: '0',
+                left: '0',
+                width: '0',
+                height: '0',
+                display: 'none',
+            })
 
-    // hide "offscreen" canvases appended to document when rendering text layer
-    // https://github.com/mozilla/pdf.js/blob/642b9a5ae67ef642b9a8808fd9efd447e8c350e2/web/pdf_viewer.css#L51-L58
-    for (const hiddenCanvas of document.querySelectorAll('.hiddenCanvasElement'))
-        Object.assign(hiddenCanvas.style, {
-            position: 'absolute',
-            top: '0',
-            left: '0',
-            width: '0',
-            height: '0',
-            display: 'none',
-        })
-
-    // fix text selection
-    // https://github.com/mozilla/pdf.js/blob/642b9a5ae67ef642b9a8808fd9efd447e8c350e2/web/text_layer_builder.js#L105-L107
-    const endOfContent = document.createElement('div')
-    endOfContent.className = 'endOfContent'
-    container.append(endOfContent)
+        // fix text selection
+        // https://github.com/mozilla/pdf.js/blob/642b9a5ae67ef642b9a8808fd9efd447e8c350e2/web/text_layer_builder.js#L105-L107
+        const endOfContent = document.createElement('div')
+        endOfContent.className = 'endOfContent'
+        container.append(endOfContent)
+    }
 
     // Set up panning/selection event handlers once per document
     setupPanningEvents(doc)
