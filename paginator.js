@@ -1959,8 +1959,7 @@ class View {
         const offsetX = halfW - docX * MAGNIFICATION
         const offsetY = halfH - docY * MAGNIFICATION
 
-        // Build loupe DOM structure once; cache it across hide/show cycles so
-        // the expensive body clone is not repeated on every drag start.
+        // Build the loupe DOM once per drag; moves only reposition it.
         if (!this.#loupeEl || !this.#loupeEl.isConnected) {
             this.#loupeEl = doc.createElement('div')
 
@@ -2023,9 +2022,6 @@ class View {
             `
         }
 
-        // Ensure visible (hideLoupe hides via CSS instead of removing).
-        this.#loupeEl.style.display = ''
-
         // Update only the dynamic position values (fast path on every move).
         this.#loupeScaler.style.left = `${offsetX}px`
         this.#loupeScaler.style.top = `${offsetY}px`
@@ -2048,16 +2044,11 @@ class View {
             this.#overlayer.setHole(cx, cy, loupeW + pad * 2, loupeH + pad * 2, borderRadius + pad)
         }
     }
+    // Drop the body clone instead of keeping it hidden for the next drag: it
+    // would miss any layout or content change in between and show other text
+    // than the text under the handle (readest/readest#8622). Showing a hidden
+    // clone costs nearly as much, since it has to be laid out again anyway.
     hideLoupe() {
-        // Hide via CSS instead of removing — keeps the cached body clone so
-        // the next showLoupe call skips the expensive cloneNode(true).
-        if (this.#loupeEl) {
-            this.#loupeEl.style.display = 'none'
-        }
-        if (this.#overlayer)
-            this.#overlayer.clearHole()
-    }
-    destroyLoupe() {
         if (this.#loupeEl) {
             this.#loupeEl.remove()
             this.#loupeEl = null
@@ -2069,7 +2060,7 @@ class View {
     }
     destroy() {
         if (this.document?.body) this.#observer.unobserve(this.document.body)
-        this.destroyLoupe()
+        this.hideLoupe()
         // A removed iframe never fires load
         this.#endLoad?.()
     }
@@ -5665,9 +5656,6 @@ export class Paginator extends HTMLElement {
     }
     hideLoupe() {
         this.#primaryView?.hideLoupe()
-    }
-    destroyLoupe() {
-        this.#primaryView?.destroyLoupe()
     }
     destroy() {
         const transition = (this.#vtDrag ?? this.#vtFinishing)?.transition
