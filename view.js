@@ -229,6 +229,7 @@ export class View extends HTMLElement {
     #cfiProgress
     #searchResults = new Map()
     #overlayerListeners = new WeakMap()
+    #hoveredDoc = null
     #cursorAutohider = new CursorAutohider(this, () =>
         this.hasAttribute('autohide-cursor'))
     isFixedLayout = false
@@ -360,6 +361,10 @@ export class View extends HTMLElement {
         const location = this.#locate(detail)
         const cfi = this.getCFI(index, range)
         this.lastLocation = { ...location, cfi, range }
+        // A page that is gone gets no mouse events to end the hover with
+        if (this.#hoveredDoc
+        && !this.renderer.getContents().some(({ doc }) => doc === this.#hoveredDoc))
+            this.#hoverAnnotation(null)
         if (reason === 'snap' || reason === 'page' || reason === 'scroll')
             this.history.replaceState(cfi)
         this.#emit('relocate', this.lastLocation)
@@ -472,6 +477,18 @@ export class View extends HTMLElement {
             }) ?? candidates[0]
         return candidates[0]
     }
+    // Whether the mouse is over an annotation; `hover-annotation` tells when
+    // it changes
+    get annotationHovered() {
+        return !!this.#hoveredDoc
+    }
+    #hoverAnnotation(doc) {
+        if (doc === this.#hoveredDoc) return
+        this.#hoveredDoc?.body?.style.removeProperty('cursor')
+        if (doc) doc.body.style.cursor = 'pointer'
+        this.#hoveredDoc = doc
+        this.#emit('hover-annotation')
+    }
     #createOverlayer({ doc, index }) {
         const overlayer = new Overlayer(doc)
         // A refreshed page gets a new overlayer: drop the old one's listeners,
@@ -494,15 +511,15 @@ export class View extends HTMLElement {
         doc.addEventListener('mousemove', (e) => {
             if (isAndroid) return
             const now = performance.now()
-            if (now - lastHitTestTime < THROTTLE_MS) return
+            // While over an annotation, test every move: the one that leaves
+            // it can be the last before the mouse rests or leaves the page
+            if (!this.#hoveredDoc && now - lastHitTestTime < THROTTLE_MS) return
             lastHitTestTime = now
             const [value] = overlayer.hitTest(e)
-            if (value && !value.startsWith(SEARCH_PREFIX)) {
-                doc.body.style.cursor = 'pointer'
-            } else {
-                doc.body.style.cursor = ''
-            }
+            this.#hoverAnnotation(value && !value.startsWith(SEARCH_PREFIX) ? doc : null)
         }, { signal })
+        doc.documentElement.addEventListener('mouseleave', () =>
+            this.#hoverAnnotation(null), { signal })
 
         const list = this.#searchResults.get(index)
         if (list) for (const item of list) this.addAnnotation(item)
