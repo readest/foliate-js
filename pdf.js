@@ -48,6 +48,7 @@ const startRender = (page, params) => {
 
 const DC_NS = 'http://purl.org/dc/elements/1.1/'
 const RDF_NS = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#'
+const XMP_NS = 'http://ns.adobe.com/xap/1.0/'
 const CALIBRE_NS = 'http://calibre-ebook.com/xmp-namespace'
 const CALIBRE_SI_NS = 'http://calibre-ebook.com/xmp-namespace-series-index'
 
@@ -155,6 +156,10 @@ const parseXMP = raw => {
     }
     const values = new Map()
     for (const description of doc.getElementsByTagNameNS(RDF_NS, 'Description')) {
+        // XMP allows a simple property as an attribute or a child element.
+        const createDate = description.getAttributeNS(XMP_NS, 'CreateDate')
+            || description.getElementsByTagNameNS(XMP_NS, 'CreateDate').item(0)?.textContent
+        if (createDate) values.set('xmp:createdate', createDate.trim())
         for (const entry of description.children) {
             if (entry.namespaceURI !== DC_NS) continue
             const name = `dc:${entry.localName.toLowerCase()}`
@@ -176,6 +181,11 @@ const parseXMP = raw => {
 
 const getInfo = (info, name) =>
     decodePDFString(info?.[name] ?? info?.[name.toLowerCase()]) ?? undefined
+
+// Keep the calendar date as written: converting its time zone can move it to
+// another day. The first of several dates wins. A year below 1000 is calibre's
+// 0101-01-01 for an unknown date, which it writes in local time.
+const getDate = value => value?.match(/^[1-9]\d{3}(-\d\d(-\d\d)?)?/)?.[0]
 
 const getCalibreSeries = doc => {
     const series = doc?.getElementsByTagNameNS(CALIBRE_NS, 'series').item(0)
@@ -200,6 +210,7 @@ export const parsePDFMetadata = ({ info = {}, xmp = null } = {}) => {
         description: values.get('dc:description') ?? getInfo(info, 'Subject'),
         language: values.get('dc:language'),
         publisher: values.get('dc:publisher'),
+        published: getDate(values.get('dc:date')) ?? getDate(values.get('xmp:createdate')),
         subject: values.get('dc:subject'),
         identifier: values.get('dc:identifier'),
         source: values.get('dc:source'),
