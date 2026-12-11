@@ -1548,6 +1548,31 @@ class View {
             setStylesImportant(el, { overflow: 'clip', ...(context && { display: context }) })
         }
     }
+    // What `#contentRange` covers, with each box that clips its content
+    // standing for the content. Empty when no box does.
+    #getUnclippedRects() {
+        const { body, defaultView } = this.document
+        const range = this.document.createRange()
+        range.selectNodeContents(body)
+        const notChunk = `:not([${CHUNK_ATTRIBUTE}])`
+        const rects = Array.from(body.querySelectorAll(`:scope > ${notChunk}`),
+            el => el.getBoundingClientRect())
+        let clipped
+        for (const el of body.querySelectorAll(notChunk)) {
+            if (clipped?.contains(el)) continue
+            if (el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight) continue
+            const { overflowX, overflowY } = defaultView.getComputedStyle(el)
+            if (overflowX === 'visible' || overflowY === 'visible') continue
+            clipped = el
+            range.setEndBefore(el)
+            rects.push(range.getBoundingClientRect(), el.getBoundingClientRect())
+            range.selectNodeContents(body)
+            range.setStartAfter(el)
+        }
+        if (!clipped) return []
+        rects.push(range.getBoundingClientRect())
+        return rects.filter(({ width, height }) => width || height)
+    }
     setImageSize(availableWidth, availableHeight) {
         const { width, height, marginTop, marginRight, marginBottom, marginLeft } = this.#layout
         const vertical = this.#vertical
@@ -1792,6 +1817,21 @@ class View {
             const contentStart = this.#pagesDown ? 0
                 : this.#rtl ? rootRect.right - contentRect.right : contentRect.left - rootRect.left
             let contentSize = (contentStart + contentRect[side]) * this.#zoom
+            // The range also counts the text a scroll box hides, such as the end
+            // of a wide equation, table or code block, though it is on no page.
+            // Measure without it when it reaches a page that neither the body's
+            // box nor the last block does.
+            const sizeOf = rect => this.#zoom * (this.#pagesDown ? rect.bottom - rootRect.top
+                : this.#rtl ? rootRect.right - rect.left : rect.right - rootRect.left)
+            const { body } = this.document
+            let last = body.lastElementChild
+            while (last?.hasAttribute(CHUNK_ATTRIBUTE)) last = last.previousElementSibling
+            const flowSize = Math.max(...[body, last ?? body]
+                .map(el => sizeOf(el.getBoundingClientRect())))
+            if (Math.ceil(contentSize / columnSize) > Math.ceil(flowSize / columnSize)) {
+                const rects = this.#getUnclippedRects()
+                if (rects.length) contentSize = Math.min(contentSize, Math.max(...rects.map(sizeOf)))
+            }
             // The range reaches the body's children and the text, so an image
             // floated onto the next page of a spread, past where the text
             // around it ends, is left out (Kusamakura's cover)
