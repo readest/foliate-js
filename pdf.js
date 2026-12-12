@@ -274,6 +274,8 @@ const placeLineBreaks = container => {
         end.className = 'endOfLine'
         end.style.left = `${x * 100}%`
         end.style.top = `${y * 100}%`
+        // Read Aloud puts a space before the <br>; it must not take up room
+        end.style.whiteSpace = 'normal'
         br.replaceWith(end)
         end.append(br)
     }
