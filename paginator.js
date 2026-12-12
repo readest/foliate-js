@@ -5239,8 +5239,8 @@ export class Paginator extends HTMLElement {
         }
     }
     // Trim views whose content is entirely more than 10 pages away
-    // from the current viewport. Only removes views AFTER the primary
-    // — removing views before would shift scroll position.
+    // from the current viewport: after the primary in every mode, and
+    // before it in scrolled mode too.
     #trimDistantViews() {
         const { size } = this
         if (!size) return
@@ -5275,7 +5275,8 @@ export class Paginator extends HTMLElement {
         const before = edge()
         for (const index of behind) this.#destroyView(index)
         // Keep the text in view where it was, whether or not scroll
-        // anchoring already followed the removal.
+        // anchoring or #destroyView (in a vertical strip) already followed
+        // the removal.
         this.containerPosition += edge() - before
     }
     #canGoToIndex(index) {
