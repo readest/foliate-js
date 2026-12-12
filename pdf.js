@@ -907,7 +907,21 @@ const watchFrame = (page, doc) => {
     })
 }
 
-const render = async (page, doc, zoom, pageColors) => {
+// Both canvas tasks and streaming text layers hold on to page resources
+// until cancelled, even if the source stops supplying bytes.
+const waitForRender = async (task, signal) => {
+    const promise = task.promise ?? task.render()
+    const cancel = () => task.cancel()
+    if (signal.aborted) cancel()
+    signal.addEventListener('abort', cancel)
+    try {
+        await promise
+    } finally {
+        signal.removeEventListener('abort', cancel)
+    }
+}
+
+const render = async (page, doc, zoom, pageColors, signal) => {
     if (!doc) return
     watchFrame(page, doc)
 
@@ -988,7 +1002,7 @@ const render = async (page, doc, zoom, pageColors) => {
     const operatorList = getRenderOperatorList(page, renderTask)
 
     try {
-        await renderTask.promise
+        await waitForRender(renderTask, signal)
     } catch {
         // Render was cancelled or failed — release canvas bitmap memory
         canvas.width = 0
@@ -1060,7 +1074,7 @@ const render = async (page, doc, zoom, pageColors) => {
         const built = { page, textLayer, building: true }
         textLayers.set(doc, built)
         // A newer render cancels this one's stream, which rejects
-        await textLayer.render().catch(e => {
+        await waitForRender(textLayer, signal).catch(e => {
             if (renderGenerations.get(doc) === generation) throw e
         })
 
@@ -1120,14 +1134,14 @@ const render = async (page, doc, zoom, pageColors) => {
     })
 }
 
-const renderPage = async (page, getImageBlob) => {
+const renderPage = async (page, getImageBlob, signal) => {
     const viewport = page.getViewport({ scale: 1 })
     if (getImageBlob) {
         const canvas = document.createElement('canvas')
         canvas.height = viewport.height
         canvas.width = viewport.width
         const canvasContext = canvas.getContext('2d')
-        await startRender(page, { canvasContext, viewport }).promise
+        await waitForRender(startRender(page, { canvasContext, viewport }), signal)
         return new Promise(resolve => canvas.toBlob(blob => {
             // Release canvas bitmap memory after extracting the blob
             canvas.width = 0
@@ -1167,7 +1181,7 @@ const renderPage = async (page, getImageBlob) => {
         // is still drawing. Its caller must await that work too before exposing
         // the page or capturing it for a turn.
         const previous = pendingPageRenders.get(doc)
-        const current = render(page, doc, scale, pageColors)
+        const current = render(page, doc, scale, pageColors, signal)
         const ready = Promise.all([previous, current]).then(() => {})
         pendingPageRenders.set(doc, ready)
         return ready.finally(() => {
@@ -1220,32 +1234,124 @@ const MAX_CACHED_PAGES = 16
 // firing every request at once floods the native handler and exhausts the
 // WebView's heap, crashing on 50 MB+ PDFs (readest #3470). Throttle here.
 const MAX_CONCURRENT_RANGES = 6
+// Four 64 KiB chunks per slot cap six simultaneous batches at 1.5 MiB.
+const MAX_BATCH_BYTES = 256 * 1024
+const closed = new DOMException('PDF closed', 'AbortError')
+
+const readRange = async (file, begin, end) => {
+    const bytes = await file.slice(begin, end).arrayBuffer()
+    if (bytes.byteLength !== end - begin) throw new Error('Incomplete PDF range')
+    return bytes
+}
 
 export const makePDF = async file => {
     await loadPDFJS()
     const transport = new pdfjsLib.PDFDataRangeTransport(file.size, [])
-    // Bound the concurrent range reads instead of dispatching them all at once.
     let active = 0
     const queue = []
+    // PDFDataRangeTransport has no error callback. A missing range can keep
+    // even a page's text or render promise pending after the worker stops.
+    const controller = new AbortController()
+    const { signal } = controller
+    const guard = fn => async (...args) => {
+        if (signal.aborted) throw signal.reason
+        let cancel
+        const aborted = new Promise((_, reject) => { cancel = () => reject(signal.reason) })
+        signal.addEventListener('abort', cancel)
+        try {
+            return await Promise.race([fn(...args), aborted])
+        } finally {
+            signal.removeEventListener('abort', cancel)
+        }
+    }
+    // A worker waiting for a failed read may never acknowledge Terminate.
+    // Only take ownership of a worker created for this document.
+    const port = pdfjsLib.GlobalWorkerOptions.workerPort
+    const worker = pdfjsLib.PDFWorker?.create?.({ port })
+    const destroy = (error = closed) => {
+        if (signal.aborted) return
+        queue.length = 0
+        controller.abort(error)
+        const release = () => {
+            if (!port && worker && !worker.destroyed) worker.destroy()
+        }
+        // PDF.js normally clears these after Terminate. If the worker is
+        // stuck, even cleanup() waits for a reply. Release only this
+        // document's fonts, SVG filters and listener on the main thread.
+        const fallback = () => {
+            const target = loadingTask._transport
+            try {
+                target?.fontLoader?.clear?.()
+                target?.filterFactory?.destroy?.()
+                target?.messageHandler?.destroy?.()
+            } catch (e) {
+                console.warn('Failed to release PDF resources', e)
+            } finally {
+                release()
+            }
+        }
+        const timeout = setTimeout(fallback, 1000)
+        loadingTask.destroy().then(release, fallback).finally(() => clearTimeout(timeout))
+    }
+    transport.abort = () => destroy()
+    const read = async () => {
+        const first = queue.shift()
+        let [begin, end] = first
+        const ranges = [first]
+        // Only join adjacent requests that are already waiting. Never wait
+        // for another request or read gaps between sparse page objects.
+        while (queue.length) {
+            const [low, high] = queue[0]
+            if (end - begin + high - low > MAX_BATCH_BYTES) break
+            if (end === low) end = high
+            else if (begin === high) begin = low
+            else break
+            ranges.push(queue.shift())
+        }
+        let bytes
+        try {
+            bytes = await readRange(file, begin, end)
+        } catch {
+            // Retry a transient failure once at the original sizes. Some
+            // providers reject larger reads. Keep the same concurrency slot.
+            for (const [low, high] of ranges) {
+                if (signal.aborted) return
+                const part = await readRange(file, low, high)
+                if (!signal.aborted) transport.onDataRange(low, part)
+            }
+            return
+        }
+        // The worker takes ownership of each reply's buffer.
+        for (const [low, high] of ranges) {
+            if (signal.aborted) return
+            transport.onDataRange(low, ranges.length === 1
+                ? bytes : bytes.slice(low - begin, high - begin))
+        }
+    }
     const pump = () => {
         while (active < MAX_CONCURRENT_RANGES && queue.length) {
-            const [begin, end] = queue.shift()
             active++
-            file.slice(begin, end).arrayBuffer()
-                .then(chunk => transport.onDataRange(begin, chunk))
-                .finally(() => { active--; pump() })
+            read().catch(destroy).finally(() => { active--; pump() })
         }
     }
     transport.requestDataRange = (begin, end) => {
+        if (signal.aborted) return
         queue.push([begin, end])
         pump()
     }
+    // On Linux WebKit, transferring a worker bitmap can turn a scanned
+    // page black or lose its text mask. Let PDF.js transfer pixels there.
+    const linuxWebKit = /^Linux/.test(navigator.platform)
+        && /AppleWebKit/.test(navigator.userAgent)
+        && !/Chrome|Chromium|Android/.test(navigator.userAgent)
     const loadingTask = pdfjsLib.getDocument({
+        worker,
         range: transport,
         wasmUrl: pdfjsURL(''),
         cMapUrl: pdfjsURL('cmaps/'),
         standardFontDataUrl: pdfjsURL('standard_fonts/'),
         isEvalSupported: false,
+        ...(linuxWebKit ? { isOffscreenCanvasSupported: false } : {}),
         // Readest's worker hook shrinks those images as it decodes them. It runs
         // in a blob: worker, which on iOS can't fetch tauri:// URLs, so the page
         // fetches the decoder data (JBIG2/CCITT wasm, CMaps, fonts) for it.
@@ -1259,8 +1365,16 @@ export const makePDF = async file => {
         // on Android (pdf.js #18210; readest #8356).
         ...(/Android/.test(navigator.userAgent) ? { useSystemFonts: false } : {}),
     })
-    const pdf = await loadingTask.promise
+    try {
+        const pdf = await guard(() => loadingTask.promise)()
+        return await guard(makeBook)(pdf, signal, guard, destroy)
+    } catch (error) {
+        destroy(error)
+        throw error
+    }
+}
 
+const makeBook = async (pdf, signal, guard, destroy) => {
     // Get viewport dimensions from first page for fixed-layout rendering
     const firstPage = await pdf.getPage(1)
     const firstViewport = firstPage.getViewport({ scale: 1 })
@@ -1305,6 +1419,7 @@ export const makePDF = async file => {
             return cached
         }
         const page = await pdf.getPage(i + 1)
+        if (signal.aborted) throw signal.reason
         pageCache.set(i, page)
 
         // Evict oldest pages when over limit, freeing internal page data
@@ -1319,7 +1434,7 @@ export const makePDF = async file => {
     }
     book.sections = Array.from({ length: pdf.numPages }).map((_, i) => ({
         id: i,
-        load: async () => {
+        load: guard(async () => {
             const cached = cache.get(i)
             if (cached) {
                 // Move to end for LRU ordering
@@ -1327,7 +1442,15 @@ export const makePDF = async file => {
                 cache.set(i, cached)
                 return cached
             }
-            const url = await renderPage(await getPage(i))
+            const url = await renderPage(await getPage(i), false, signal)
+            if (signal.aborted) {
+                URL.revokeObjectURL(url.src)
+                throw signal.reason
+            }
+            const zoom = guard(url.onZoom)
+            url.onZoom = options => zoom(options).catch(error => {
+                if (error !== closed) throw error
+            })
             cache.set(i, url)
 
             // Evict oldest render results when over limit
@@ -1339,8 +1462,8 @@ export const makePDF = async file => {
             }
 
             return url
-        },
-        createDocument: async () => {
+        }),
+        createDocument: guard(async () => {
             const page = await getPage(i)
             const doc = document.implementation.createHTMLDocument('')
 
@@ -1364,7 +1487,7 @@ export const makePDF = async file => {
                     textContentSource: await page.streamTextContent(),
                     container: textLayer, viewport: page.getViewport({ scale: 1 }),
                 })
-                await textLayerInstance.render()
+                await waitForRender(textLayerInstance, signal)
             } else {
                 const content = await page.getTextContent()
                 for (const item of content.items) {
@@ -1376,21 +1499,21 @@ export const makePDF = async file => {
                 }
             }
             return doc
-        },
+        }),
         size: 1000,
     }))
     book.isExternal = uri => /^\w+:/i.test(uri)
     // TOC hrefs are JSON-encoded destinations (named or explicit); page-list
     // hrefs are JSON-encoded page indices.
-    book.resolveHref = async href => {
+    book.resolveHref = guard(async href => {
         const parsed = JSON.parse(href)
         if (typeof parsed === 'number') return { index: parsed }
         const dest = typeof parsed === 'string'
             ? await pdf.getDestination(parsed) : parsed
         const index = await pdf.getPageIndex(dest[0])
         return { index }
-    }
-    book.splitTOCHref = async href => {
+    })
+    book.splitTOCHref = guard(async href => {
         if (!href) return [null, null]
         const parsed = JSON.parse(href)
         if (typeof parsed === 'number') return [parsed, null]
@@ -1403,12 +1526,12 @@ export const makePDF = async file => {
             console.warn('Error getting page index for href', href, e)
             return [null, null]
         }
-    }
+    })
     book.getTOCFragment = doc => doc.documentElement
-    book.getCover = async () => renderPage(await pdf.getPage(1), true)
+    book.getCover = guard(async () => renderPage(await pdf.getPage(1), true, signal))
     // Render a page to a small JPEG for thumbnail previews, with its longer
     // edge scaled to `maxSize` pixels.
-    book.getPageThumbnail = async (index, maxSize) => {
+    book.getPageThumbnail = guard(async (index, maxSize) => {
         const page = await pdf.getPage(index + 1)
         const { width, height } = page.getViewport({ scale: 1 })
         const viewport = page.getViewport({ scale: maxSize / Math.max(width, height) })
@@ -1416,7 +1539,8 @@ export const makePDF = async file => {
         canvas.width = Math.ceil(viewport.width)
         canvas.height = Math.ceil(viewport.height)
         try {
-            await startRender(page, { canvasContext: canvas.getContext('2d'), viewport }).promise
+            const task = startRender(page, { canvasContext: canvas.getContext('2d'), viewport })
+            await waitForRender(task, signal)
         } catch (e) {
             canvas.width = 0
             canvas.height = 0
@@ -1430,8 +1554,8 @@ export const makePDF = async file => {
             canvas.height = 0
             resolve(blob)
         }, 'image/jpeg', 0.8))
-    }
-    book.destroy = () => {
+    })
+    signal.addEventListener('abort', () => {
         // Clean up all cached canvases and revoke blob URLs
         for (const [, entry] of cache) {
             if (entry?.src) URL.revokeObjectURL(entry.src)
@@ -1441,7 +1565,7 @@ export const makePDF = async file => {
             page?.cleanup()
         }
         pageCache.clear()
-        loadingTask.destroy()
-    }
+    }, { once: true })
+    book.destroy = () => { destroy() }
     return book
 }
