@@ -1139,9 +1139,13 @@ const render = async (page, doc, zoom, pageColors) => {
         const [dx, dy] = [x * scale, y * scale]
         const rect = [...imageRects].reverse()
             .find(([x0, y0, x1, y1]) => dx >= x0 && dx < x1 && dy >= y0 && dy < y1)
+        if (!rect) return null
+        // At the zoom shown, which is ahead of the bitmap while a redraw waits.
+        const shownZoom = parseFloat(canvas.style.width) / page.getViewport({ scale: 1 }).width
         // On desktop, as sharp as the screen even where the page bitmap is not.
-        const k = isMobileWebView() ? 1 : Math.max(1, devicePixelRatio) / renderDpr
-        return rect ? () => renderRegion(page, renderScale * k, rect.map(v => v * k)) : null
+        const dpr = isMobileWebView() ? getRenderDpr(page, shownZoom) : Math.max(1, devicePixelRatio)
+        const k = shownZoom * dpr / renderScale
+        return () => renderRegion(page, renderScale * k, rect.map(v => v * k))
     }
 
     // Build the text layer once per page and rescale it on later renders. A
