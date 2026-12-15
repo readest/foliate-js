@@ -5239,8 +5239,8 @@ export class Paginator extends HTMLElement {
         }
     }
     // Trim views whose content is entirely more than 10 pages away
-    // from the current viewport. Only removes views AFTER the primary
-    // — removing views before would shift scroll position.
+    // from the current viewport: after the primary in every mode, and
+    // before it in scrolled mode too.
     #trimDistantViews() {
         const { size } = this
         if (!size) return
@@ -5253,6 +5253,31 @@ export class Paginator extends HTMLElement {
                 this.#destroyView(index)
             }
         }
+        // Scrolling forward never released the sections already read: a long
+        // session kept every one of them mounted, and the WebContent process
+        // grew past WebKit's memory threshold, so its 30s memory check ran a
+        // full GC on the main thread and Auto Scroll hitched each time. Drop
+        // the views that end farther than the same distance behind; the
+        // backward preload brings them back when scrolling up nears them.
+        if (!this.scrolled) return
+        const primary = this.#views.get(this.#primaryIndex)
+        if (!primary) return
+        const edge = () => primary.element.getBoundingClientRect()[this.#vertical ? 'x' : 'y']
+        const viewportStart = this.#renderedStart
+        const behind = []
+        let end = 0
+        for (const [index, view] of this.#sortedViews) {
+            if (index >= this.#primaryIndex) break
+            end += view.element.getBoundingClientRect()[this.sideProp]
+            if (viewportStart - end > maxDistance) behind.push(index)
+        }
+        if (!behind.length) return
+        const before = edge()
+        for (const index of behind) this.#destroyView(index)
+        // Keep the text in view where it was, whether or not scroll
+        // anchoring or #destroyView (in a vertical strip) already followed
+        // the removal.
+        this.containerPosition += edge() - before
     }
     #canGoToIndex(index) {
         return index >= 0 && index <= this.sections.length - 1
