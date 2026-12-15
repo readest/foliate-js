@@ -5242,8 +5242,7 @@ export class Paginator extends HTMLElement {
         }
     }
     // Trim views whose content is entirely more than 10 pages away
-    // from the current viewport: after the primary in every mode, and
-    // before it in scrolled mode too.
+    // from the current viewport, after the primary and before it.
     #trimDistantViews() {
         const { size } = this
         if (!size) return
@@ -5256,31 +5255,55 @@ export class Paginator extends HTMLElement {
                 this.#destroyView(index)
             }
         }
-        // Scrolling forward never released the sections already read: a long
+        // Reading forward never released the sections already read: a long
         // session kept every one of them mounted, and the WebContent process
         // grew past WebKit's memory threshold, so its 30s memory check ran a
         // full GC on the main thread and Auto Scroll hitched each time. Drop
         // the views that end farther than the same distance behind; the
-        // backward preload brings them back when scrolling up nears them.
-        if (!this.scrolled) return
+        // backward preload brings them back when scrolling up nears them,
+        // and a page turn past the first loaded view when paginated.
         const primary = this.#views.get(this.#primaryIndex)
         if (!primary) return
-        const edge = () => primary.element.getBoundingClientRect()[this.#vertical ? 'x' : 'y']
+        // Paginated, a turn animation or a drag moves the page from where it
+        // started: shifting it under them would land on another page. A
+        // later turn releases them instead.
+        if (!this.scrolled && (this.#isAnimating || this.#touchScrolled)) return
+        const edge = () => primary.element.getBoundingClientRect()[this.sideProp === 'width' ? 'x' : 'y']
         const viewportStart = this.#renderedStart
         const behind = []
+        let release = 0
         let end = 0
         for (const [index, view] of this.#sortedViews) {
             if (index >= this.#primaryIndex) break
             end += view.element.getBoundingClientRect()[this.sideProp]
-            if (viewportStart - end > maxDistance) behind.push(index)
+            if (viewportStart - end > maxDistance) {
+                behind.push(index)
+                // Paginated, release only views that end on a page boundary:
+                // the views left then keep their pages and their sides of a
+                // spread, and the current page stays aligned.
+                if (this.scrolled || Math.abs(end / size - Math.round(end / size)) < 0.01)
+                    release = behind.length
+            }
         }
-        if (!behind.length) return
+        if (!release) return
+        const position = this.containerPosition
         const before = edge()
-        for (const index of behind) this.#destroyView(index)
+        // #destroyView lays out the views after it again for their sides of a
+        // spread, which a release on a page boundary leaves as they were.
+        this.#relayingOut = true
+        try {
+            for (const index of behind.slice(0, release)) this.#destroyView(index)
+        } finally {
+            this.#relayingOut = false
+        }
         // Keep the text in view where it was, whether or not scroll
         // anchoring or #destroyView (in a vertical strip) already followed
         // the removal.
         this.containerPosition += edge() - before
+        // The bounds a swipe and its snap are held to were taken where the
+        // last turn landed: they move with the text.
+        if (!this.scrolled && this.#scrollBounds)
+            this.#scrollBounds[0] += this.containerPosition - position
     }
     #canGoToIndex(index) {
         return index >= 0 && index <= this.sections.length - 1
