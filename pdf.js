@@ -574,6 +574,8 @@ const getVisibleRect = (doc, margin = 0) => {
 const getDetailMargin = () => isMobileWebView() ? 0 : (Math.sqrt(MAX_DESKTOP_SCREENS) - 1) / 2
 const detailDocs = new Set()
 const detailSources = new WeakMap()
+// The zoom a page is shown at, where its last drawing is stretched to a new one
+const stretchedZooms = new WeakMap()
 const details = new WeakMap()
 const pendingDetails = new WeakMap()
 const scrollWatched = new WeakSet()
@@ -617,6 +619,7 @@ const updateDetail = async (doc, margin = 0) => {
     // Less than a device pixel, for what rounding adds at a fractional dpr.
     const slack = 0.01
     const covers = (detail, { box, left, top, right, bottom }) => detail?.source === source
+        && detail.dpr === devicePixelRatio
         && left - box.left >= detail.left - slack && right - box.left <= detail.right + slack
         && top - box.top >= detail.top - slack && bottom - box.top <= detail.bottom + slack
     const needed = getVisibleRect(doc, margin / 2)
@@ -648,7 +651,7 @@ const updateDetail = async (doc, margin = 0) => {
         offsetX: -left * dpr, offsetY: -top * dpr })
     const task = startRender(page, { canvasContext: canvas.getContext('2d'), viewport })
     const right = left + canvas.width / dpr, bottom = top + canvas.height / dpr
-    const pending = { source, canvas, task, left, top, right, bottom }
+    const pending = { source, dpr, canvas, task, left, top, right, bottom }
     pendingDetails.set(doc, pending)
     try {
         await task.promise
@@ -1047,6 +1050,7 @@ const render = async (page, doc, zoom, pageColors) => {
         // No detail either, which would be drawn for the old size.
         dropDetail(doc)
         detailSources.set(doc, null)
+        stretchedZooms.set(doc, zoom)
         shown.style.width = `${displayViewport.width}px`
         shown.style.height = `${displayViewport.height}px`
         if (!await waitToRedraw(doc)) return
@@ -1129,6 +1133,7 @@ const render = async (page, doc, zoom, pageColors) => {
     }
     canvasElement.replaceChildren(doc.adoptNode(canvas))
     setDetailSource(doc, { page, zoom, renderDpr, colorMatrix, imageRects: keptImageRects })
+    stretchedZooms.delete(doc)
 
     // The page is one canvas under a text layer that covers all of it, so
     // nothing marks where its images are. Let the reader find the one under a
@@ -1141,7 +1146,7 @@ const render = async (page, doc, zoom, pageColors) => {
             .find(([x0, y0, x1, y1]) => dx >= x0 && dx < x1 && dy >= y0 && dy < y1)
         if (!rect) return null
         // At the zoom shown, which is ahead of the bitmap while a redraw waits.
-        const shownZoom = parseFloat(canvas.style.width) / page.getViewport({ scale: 1 }).width
+        const shownZoom = stretchedZooms.get(doc) ?? zoom
         // On desktop, as sharp as the screen even where the page bitmap is not.
         const dpr = isMobileWebView() ? getRenderDpr(page, shownZoom) : Math.max(1, devicePixelRatio)
         const k = shownZoom * dpr / renderScale
