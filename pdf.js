@@ -1139,14 +1139,12 @@ const render = async (page, doc, zoom, pageColors) => {
     // nothing marks where its images are. Let the reader find the one under a
     // point and render it on its own to copy or save (readest #6558).
     doc.getImageAt = (x, y) => {
-        // After a zoom the page is shown at its new size before it is drawn again.
-        const dx = x * canvas.width / parseFloat(canvas.style.width)
-        const dy = y * canvas.height / parseFloat(canvas.style.height)
+        // At the zoom shown, which is ahead of the bitmap while a redraw waits.
+        const shownZoom = stretchedZooms.get(doc) ?? zoom
+        const [dx, dy] = [x, y].map(v => v * renderScale / shownZoom)
         const rect = [...imageRects].reverse()
             .find(([x0, y0, x1, y1]) => dx >= x0 && dx < x1 && dy >= y0 && dy < y1)
         if (!rect) return null
-        // At the zoom shown, which is ahead of the bitmap while a redraw waits.
-        const shownZoom = stretchedZooms.get(doc) ?? zoom
         // On desktop, as sharp as the screen even where the page bitmap is not.
         const dpr = isMobileWebView() ? getRenderDpr(page, shownZoom) : Math.max(1, devicePixelRatio)
         const k = shownZoom * dpr / renderScale
