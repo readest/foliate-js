@@ -5139,6 +5139,9 @@ export class Paginator extends HTMLElement {
                     // buffer. Holding it back exposes an unrendered placeholder
                     // and can make boundary navigation skip the section.
                     if (this.#getViewOffset(index) <= this.#renderedEnd + this.size) return
+                    // A hidden page runs no frames, and has no touch or
+                    // animation to wait out.
+                    if (document.hidden) return
                     await new Promise(resolve => requestAnimationFrame(resolve))
                     idleFrames = this.#touchState?.active || this.#isAnimating ? 0 : idleFrames + 1
                 }
