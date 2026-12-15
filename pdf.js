@@ -1140,8 +1140,8 @@ const render = async (page, doc, zoom, pageColors) => {
     // point and render it on its own to copy or save (readest #6558).
     doc.getImageAt = (x, y) => {
         // After a zoom the page is shown at its new size before it is drawn again.
-        const scale = canvas.width / parseFloat(canvas.style.width)
-        const [dx, dy] = [x * scale, y * scale]
+        const dx = x * canvas.width / parseFloat(canvas.style.width)
+        const dy = y * canvas.height / parseFloat(canvas.style.height)
         const rect = [...imageRects].reverse()
             .find(([x0, y0, x1, y1]) => dx >= x0 && dx < x1 && dy >= y0 && dy < y1)
         if (!rect) return null
