@@ -1017,12 +1017,6 @@ class View {
     get leadPages() {
         return Math.floor(this.#lead)
     }
-    // Its spine spread property or page breaks put its pages on their sides
-    // of a spread
-    #keepsSide = false
-    get keepsSide() {
-        return this.#keepsSide
-    }
     // Whether the iframe shows the section this view loaded and laid out.
     // Until then it holds its initial about:blank, then the incoming section.
     get rendered() {
@@ -1815,7 +1809,9 @@ class View {
             const toSpread = (count - startColumn % count) % count
             const secondPage = pageSpread === (this.#rtl ? 'left' : 'right') ? 1 : 0
             let lead = count > 1 && pageSpread ? (toSpread + secondPage) % count : 0
-            this.#keepsSide = !!pageSpread || this.#breakTargets.length > 0
+            // Its spine spread property or page breaks put its pages on their
+            // sides of a spread
+            const keepsSide = !!pageSpread || this.#breakTargets.length > 0
             if (this.#breakTargets.length) this.#alignBreakTargets(columnSize, startColumn + lead)
             const contentRect = this.#contentRange.getBoundingClientRect()
             const rootRect = documentElement.getBoundingClientRect()
@@ -1859,7 +1855,7 @@ class View {
             // keep their sides
             const ends = endColumn != null && count > 1
             const toEnd = columns => ((endColumn - startColumn - columns) % count + count) % count
-            if (ends && !this.#keepsSide) lead = toEnd(pageCount)
+            if (ends && !keepsSide) lead = toEnd(pageCount)
             // A `center` section has its spreads to itself, and one shorter
             // than a spread sits in the middle of it (readest#6676)
             const center = count > 1 && pageSpread === 'center' && !continued
@@ -2744,9 +2740,11 @@ export class Paginator extends HTMLElement {
             endColumn: this.#endColumns.get(index),
         }
     }
-    // The view #preloadPrev loaded in front of the others, with the column
-    // of a spread it ends on: the one the text after it started on. Views
-    // whose pages keep their own sides keep theirs behind it.
+    // The views #preloadPrev loaded in front of the others, each with the
+    // column of a spread it ends on: the one the text after it started on.
+    // Each keeps that through a restyle, which can change the side of a
+    // spread it would end on: moving the page by a column instead could
+    // turn it onto the section before.
     #endColumns = new Map()
     // A view that changed its number of pages moves every later view's start
     // and so the side of a spread each later page falls on: lay those out
@@ -5201,15 +5199,9 @@ export class Paginator extends HTMLElement {
             const isPrepend = this.scrolled && firstIndex != null && index < firstIndex
             startBefore = isPrepend ? this.#renderedStart : 0
             // It ends on the side of a spread the text after it starts on,
-            // which a spine spread property already keeps. Blank pages before
-            // that text move to it, so that a restyle leaves none between the
-            // sections behind the page.
-            if (keepPage) {
-                const first = this.#views.get(firstIndex)
-                if (!this.#viewSpread(firstIndex).pageSpread)
-                    this.#endColumns.set(index, first.leadPages)
-                if (!first.keepsSide) this.#endColumns.delete(firstIndex)
-            }
+            // which a spine spread property already keeps
+            if (keepPage && !this.#viewSpread(firstIndex).pageSpread)
+                this.#endColumns.set(index, this.#views.get(firstIndex).leadPages)
             const place = keepPage ? this.#pagePlace() : null
             const view = this.#createView(index, keepPage)
             if (place) this.#restorePage(place)
