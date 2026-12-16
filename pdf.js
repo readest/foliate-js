@@ -497,33 +497,44 @@ const MAX_IMAGE_BYTES = 4 * MAX_CANVAS_PIXELS * 4
 // memory ceiling, and a page fitted to a desktop window is several times the
 // budget on its own, so clamping there bought nothing and cost sharpness: the
 // raster ended up coarser than the screen, the browser upscaled it into the CSS
-// box, and PDF text looked blurry (readest #5251). iPadOS reports a desktop
-// ("Macintosh") user agent, so touch points are what give a tablet away.
+// box, and PDF text looked blurry (readest #5251). What grows without bounds is
+// a page zoomed in on: some 270 MB at 450%, and putting that on screen froze
+// the next zoom. Hold it to a few screens, as the pdf.js viewer does; the
+// detail canvas below keeps the part on screen sharp.
+const MAX_DESKTOP_SCREENS = 3
+
+// iPadOS reports a desktop ("Macintosh") user agent, so touch points are what
+// give a tablet away.
 const isMobileWebView = () => {
     const ua = navigator.userAgent
     return /Android|iPhone|iPad|iPod/i.test(ua)
         || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1)
 }
 
-// The device pixel ratio to rasterise this page at: the real dpr on desktop, or
-// on mobile the dpr clamped by both MAX_RENDER_DPR and the per-canvas pixel
-// budget. Never below 1 (CSS resolution).
+// The device pixel ratio to rasterise this page at: the real dpr, at least 1
+// (CSS resolution). On desktop it is lowered past MAX_DESKTOP_SCREENS; on mobile
+// it is clamped by both MAX_RENDER_DPR and the per-canvas pixel budget.
 const getRenderDpr = (page, zoom) => {
     let dpr = devicePixelRatio || 1
-    if (isMobileWebView()) {
-        dpr = Math.min(dpr, MAX_RENDER_DPR)
-        const { width, height } = page.getViewport({ scale: zoom || 1 })
-        const area = width * height * dpr * dpr
-        if (area > MAX_CANVAS_PIXELS) dpr *= Math.sqrt(MAX_CANVAS_PIXELS / area)
+    const { width, height } = page.getViewport({ scale: zoom || 1 })
+    if (!isMobileWebView()) {
+        // Both in CSS px, so the dpr cancels out. Some webviews report no screen.
+        const max = MAX_DESKTOP_SCREENS * screen.width * screen.height || Infinity
+        return Math.max(1, dpr) * Math.min(1, Math.sqrt(max / (width * height)))
     }
+    dpr = Math.min(dpr, MAX_RENDER_DPR)
+    const area = width * height * dpr * dpr
+    if (area > MAX_CANVAS_PIXELS) dpr *= Math.sqrt(MAX_CANVAS_PIXELS / area)
     return Math.max(1, dpr)
 }
 
 // The part of the page on screen, in the page document's CSS px, or null: the
 // frame's box clipped by the window and by every ancestor that clips overflow
 // (the fixed-layout host scrolls a zoomed page). Preloaded spreads are hidden.
+// `margin` adds what is just off the screen, in screens on each side.
 const CLIPS = ['auto', 'scroll', 'hidden', 'clip']
-const getVisibleRect = doc => {
+const getParent = el => el.parentElement ?? el.parentNode?.host
+const getVisibleRect = (doc, margin = 0) => {
     const frame = doc.defaultView?.frameElement
     const win = frame?.ownerDocument.defaultView
     if (!win || win.getComputedStyle(frame).visibility === 'hidden') return null
@@ -533,31 +544,40 @@ const getVisibleRect = doc => {
     // innerWidth/innerHeight are rounded to whole CSS px; at a fractional dpr
     // (1080 px / 2.75) that would leave a coarse strip at the screen edge.
     const vv = win.visualViewport
-    let [left, top, right, bottom] = [Math.max(0, box.left), Math.max(0, box.top),
-        Math.min(vv?.width ?? win.innerWidth, box.right),
-        Math.min(vv?.height ?? win.innerHeight, box.bottom)]
-    for (let el = frame.parentElement ?? frame.parentNode?.host; el;
-        el = el.parentElement ?? el.parentNode?.host) {
+    let [left, top, right, bottom] = [0, 0,
+        vv?.width ?? win.innerWidth, vv?.height ?? win.innerHeight]
+    for (let el = getParent(frame); el; el = getParent(el)) {
         const { overflowX, overflowY } = win.getComputedStyle(el)
         const r = el.getBoundingClientRect()
         if (CLIPS.includes(overflowX)) [left, right] = [Math.max(left, r.left), Math.min(right, r.right)]
         if (CLIPS.includes(overflowY)) [top, bottom] = [Math.max(top, r.top), Math.min(bottom, r.bottom)]
     }
+    const x = (right - left) * margin, y = (bottom - top) * margin
+    ;[left, top, right, bottom] = [Math.max(left - x, box.left), Math.max(top - y, box.top),
+        Math.min(right + x, box.right), Math.min(bottom + y, box.bottom)]
     if (right <= left || bottom <= top) return null
     return { box, left, top, right, bottom }
 }
 
-// The full-page bitmap is held to the mobile memory budget, so it is coarser
-// than the screen on a phone (dpr 3, clamped to 2) or a tablet (over the pixel
-// budget), more so the further the reader zooms in (readest #7100). Each page
+// The full-page bitmap is held to a budget, so it is coarser than the screen on
+// a phone (dpr 3, clamped to 2), a tablet (over the pixel budget) or a zoomed
+// page, more so the further the reader zooms in (readest #7100). Each page
 // also gets a "detail" canvas over just the part that is on screen, drawn at
 // the full device pixel ratio, like the pdf.js viewer's detail view. Its size
 // is bounded by the screen, whatever the zoom, and it is dropped once the page
 // leaves the screen. Documents are held weakly: once a reader closes, nothing
 // renders or scrolls to prune them, and each still holds its page's bitmap.
+//
+// On desktop it reaches past the screen once the reader scrolls, and is drawn
+// again before they get to its edge, so the page comes in sharp. It is as large
+// as the page bitmap may be. A zoom only draws what is on screen, to stay quick.
+const getDetailMargin = () => isMobileWebView() ? 0 : (Math.sqrt(MAX_DESKTOP_SCREENS) - 1) / 2
 const detailDocs = new Set()
 const detailSources = new WeakMap()
+// The zoom a page is shown at, where its last drawing is stretched to a new one
+const stretchedZooms = new WeakMap()
 const details = new WeakMap()
+const pendingDetails = new WeakMap()
 const scrollWatched = new WeakSet()
 let detailTimer = null
 const isPageTurning = doc => doc.defaultView?.frameElement?.parentElement
@@ -573,35 +593,48 @@ const clipBase = (doc, hole) => {
     base.style.clipPath = `polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${l} ${t}, ${r} ${t}, ${r} ${b}, ${l} ${b}, ${l} ${t})`
 }
 
+const cancelPendingDetail = doc => {
+    pendingDetails.get(doc)?.task.cancel()
+    pendingDetails.delete(doc)
+}
+
 const dropDetail = doc => {
+    cancelPendingDetail(doc)
     const detail = details.get(doc)
     if (!detail) return
-    detail.task?.cancel()
     detail.canvas.remove()
     detail.canvas.width = detail.canvas.height = 0
     details.delete(doc)
     clipBase(doc, null)
 }
 
-const updateDetail = async doc => {
+const updateDetail = async (doc, margin = 0) => {
     // A retained turn moves the existing canvases. Re-cropping the detail to
     // the moving viewport cuts a new edge into the page and exposes a seam.
     if (isPageTurning(doc)) return
     const source = detailSources.get(doc)
     // Where the page bitmap already matches the screen, there is nothing to add.
-    const visible = source?.renderDpr < devicePixelRatio && getVisibleRect(doc)
-    if (!visible) return dropDetail(doc)
+    if (!(source?.renderDpr < devicePixelRatio) || !getVisibleRect(doc, getDetailMargin()))
+        return dropDetail(doc)
+    // Less than a device pixel, for what rounding adds at a fractional dpr.
+    const slack = 0.01
+    const covers = (detail, { box, left, top, right, bottom }) => detail?.source === source
+        && detail.dpr === devicePixelRatio
+        && left - box.left >= detail.left - slack && right - box.left <= detail.right + slack
+        && top - box.top >= detail.top - slack && bottom - box.top <= detail.bottom + slack
+    const needed = getVisibleRect(doc, margin / 2)
+    if (!needed) return
+    if (covers(details.get(doc), needed)) return cancelPendingDetail(doc)
+    // One that still covers the screen is let finish, then looked at again, or
+    // a fast scroll would cancel each in turn and show none.
+    if (covers(pendingDetails.get(doc), getVisibleRect(doc) ?? needed)) return
+    cancelPendingDetail(doc)
     const { page, zoom, renderDpr, colorMatrix, imageRects } = source
     const dpr = devicePixelRatio
     // Whole device pixels on screen, so the bitmap maps 1:1 onto them.
-    const { box } = visible
-    const x0 = Math.floor(visible.left * dpr), x1 = Math.ceil(visible.right * dpr)
-    const y0 = Math.floor(visible.top * dpr), y1 = Math.ceil(visible.bottom * dpr)
-    const key = [x0, y0, x1, y1, box.left, box.top].join()
-    const old = details.get(doc)
-    if (old?.key === key && old.source === source) return
-    dropDetail(doc)
-
+    const { box, ...area } = getVisibleRect(doc, margin)
+    const x0 = Math.floor(area.left * dpr), x1 = Math.ceil(area.right * dpr)
+    const y0 = Math.floor(area.top * dpr), y1 = Math.ceil(area.bottom * dpr)
     const left = x0 / dpr - box.left, top = y0 / dpr - box.top
     const canvas = document.createElement('canvas')
     canvas.width = x1 - x0
@@ -617,25 +650,30 @@ const updateDetail = async doc => {
     const viewport = page.getViewport({ scale: zoom * dpr,
         offsetX: -left * dpr, offsetY: -top * dpr })
     const task = startRender(page, { canvasContext: canvas.getContext('2d'), viewport })
-    const detail = { key, source, canvas, task }
-    details.set(doc, detail)
+    const right = left + canvas.width / dpr, bottom = top + canvas.height / dpr
+    const pending = { source, dpr, canvas, task, left, top, right, bottom }
+    pendingDetails.set(doc, pending)
     try {
         await task.promise
     } catch {
-        if (details.get(doc) === detail) details.delete(doc)
+        if (pendingDetails.get(doc) === pending) pendingDetails.delete(doc)
         canvas.width = canvas.height = 0
         return
     }
-    if (details.get(doc) !== detail) return
-    if (isPageTurning(doc)) return dropDetail(doc)
-    detail.task = null
+    if (pendingDetails.get(doc) !== pending) return
+    pendingDetails.delete(doc)
+    if (isPageTurning(doc)) return
     if (colorMatrix) {
         const k = dpr / renderDpr
         applyPageColors(canvas, colorMatrix, imageRects.map(([a, b, c, d]) =>
             [a * k - left * dpr, b * k - top * dpr, c * k - left * dpr, d * k - top * dpr]))
     }
+    // The last one stayed until now, so the page never shows coarse in between.
+    dropDetail(doc)
+    details.set(doc, pending)
     doc.querySelector('#canvas')?.append(canvas)
-    clipBase(doc, [left, top, left + canvas.width / dpr, top + canvas.height / dpr])
+    clipBase(doc, [left, top, right, bottom])
+    if (margin) updateDetail(doc, margin)
 }
 
 const updateDetails = () => {
@@ -644,6 +682,16 @@ const updateDetails = () => {
         const doc = ref.deref()
         if (doc?.defaultView) updateDetail(doc)
         else detailDocs.delete(ref)
+    }
+}
+
+// Only the pages that scroll: another book beside them stays as it is.
+const updateScrolledDetails = scroller => {
+    for (const ref of detailDocs) {
+        const doc = ref.deref()
+        let el = doc?.defaultView?.frameElement
+        while (el && el !== scroller) el = getParent(el)
+        if (el) updateDetail(doc, getDetailMargin())
     }
 }
 
@@ -664,7 +712,7 @@ const setDetailSource = (doc, source) => {
             const doc = ref.deref()
             if (!doc) return
             if (isPageTurning(doc)) {
-                if (details.get(doc)?.task) dropDetail(doc)
+                cancelPendingDetail(doc)
             } else scheduleDetails()
         }).observe(frame.parentElement, {
             attributes: true, attributeFilter: ['data-page-turn-view'],
@@ -672,13 +720,14 @@ const setDetailSource = (doc, source) => {
     }
     detailSources.set(doc, source)
     // Follow the reader panning or scrolling a zoomed page.
-    for (let el = frame?.parentElement ?? frame?.parentNode?.host; el;
-        el = el.parentElement ?? el.parentNode?.host) {
+    for (let el = frame && getParent(frame); el; el = getParent(el)) {
         if (scrollWatched.has(el)) continue
         scrollWatched.add(el)
-        el.addEventListener('scroll', scheduleDetails, { passive: true })
+        el.addEventListener('scroll', () => isMobileWebView()
+            ? scheduleDetails() : updateScrolledDetails(el), { passive: true })
     }
-    scheduleDetails()
+    // Pages drawn one after another don't put off the detail of the first.
+    detailTimer ??= setTimeout(updateDetails, 150)
 }
 
 // Rec. 709 luma weights
@@ -909,6 +958,40 @@ const watchFrame = (page, doc) => {
     })
 }
 
+// A zoom or resize draws every loaded page again, up to a dozen in scrolled
+// mode. Drawn side by side they freeze the screen and delay the pages in view,
+// so they take turns, nearest to the middle of the view first.
+const redraws = new Map()
+let isRedrawing = false
+const getDistance = doc => {
+    const frame = doc.defaultView?.frameElement
+    if (!frame) return Infinity
+    const { left, top, right, bottom } = frame.getBoundingClientRect()
+    const view = frame.getRootNode().host?.getBoundingClientRect()
+        ?? new DOMRect(0, 0, innerWidth, innerHeight)
+    const x = view.left + view.width / 2, y = view.top + view.height / 2
+    return Math.hypot(Math.max(left - x, 0, x - right), Math.max(top - y, 0, y - bottom))
+}
+const startRedraw = () => {
+    if (isRedrawing || !redraws.size) return
+    const [doc] = [...redraws.keys()].sort((a, b) => getDistance(a) - getDistance(b))
+    const start = redraws.get(doc)
+    redraws.delete(doc)
+    isRedrawing = true
+    start(true)
+}
+// Resolves to false when a newer render of the page takes its place.
+const waitToRedraw = doc => new Promise(resolve => {
+    redraws.get(doc)?.(false)
+    redraws.set(doc, resolve)
+    // Once the renderer has laid out and scrolled the pages.
+    queueMicrotask(startRedraw)
+})
+const endRedraw = () => {
+    isRedrawing = false
+    startRedraw()
+}
+
 const render = async (page, doc, zoom, pageColors) => {
     if (!doc) return
     watchFrame(page, doc)
@@ -961,6 +1044,22 @@ const render = async (page, doc, zoom, pageColors) => {
     const renderViewport = page.getViewport({ scale: renderScale })
     const displayViewport = page.getViewport({ scale: zoom })
 
+    // Until the page is drawn again, show its last bitmap at the new size.
+    const shown = doc.querySelector('#canvas canvas')
+    if (shown) {
+        // No detail either, which would be drawn for the old size.
+        dropDetail(doc)
+        detailSources.set(doc, null)
+        stretchedZooms.set(doc, zoom)
+        shown.style.width = `${displayViewport.width}px`
+        shown.style.height = `${displayViewport.height}px`
+        if (!await waitToRedraw(doc)) return
+        if (renderGenerations.get(doc) !== generation || !doc.defaultView) {
+            forget()
+            return endRedraw()
+        }
+    }
+
     // the canvas must be in the `PDFDocument`'s `ownerDocument`
     // (`globalThis.document` by default); that's where the fonts are loaded
     const canvas = document.createElement('canvas')
@@ -983,13 +1082,14 @@ const render = async (page, doc, zoom, pageColors) => {
         canvas.style.width = `${displayViewport.width}px`
         canvas.style.height = `${displayViewport.height}px`
     }
-    const canvasContext = canvas.getContext('2d')
-    const renderTask = startRender(page, { canvasContext, viewport: renderViewport })
-    activeRenderTasks.set(doc, renderTask)
     const colorMatrix = pageColors && getPageColorMatrix(pageColors)
-    const operatorList = getRenderOperatorList(page, renderTask)
+    let renderTask, operatorList
 
     try {
+        const canvasContext = canvas.getContext('2d')
+        renderTask = startRender(page, { canvasContext, viewport: renderViewport })
+        activeRenderTasks.set(doc, renderTask)
+        operatorList = getRenderOperatorList(page, renderTask)
         await renderTask.promise
     } catch {
         // Render was cancelled or failed — release canvas bitmap memory
@@ -1001,6 +1101,7 @@ const render = async (page, doc, zoom, pageColors) => {
         if (activeRenderTasks.get(doc) === renderTask) {
             activeRenderTasks.delete(doc)
         }
+        if (shown) endRedraw()
     }
 
     const imageRects = operatorList ? getImageRects(operatorList, renderViewport.transform) : []
@@ -1032,15 +1133,22 @@ const render = async (page, doc, zoom, pageColors) => {
     }
     canvasElement.replaceChildren(doc.adoptNode(canvas))
     setDetailSource(doc, { page, zoom, renderDpr, colorMatrix, imageRects: keptImageRects })
+    stretchedZooms.delete(doc)
 
     // The page is one canvas under a text layer that covers all of it, so
     // nothing marks where its images are. Let the reader find the one under a
     // point and render it on its own to copy or save (readest #6558).
     doc.getImageAt = (x, y) => {
-        const [dx, dy] = [x * renderDpr, y * renderDpr]
+        // At the zoom shown, which is ahead of the bitmap while a redraw waits.
+        const shownZoom = stretchedZooms.get(doc) ?? zoom
+        const [dx, dy] = [x, y].map(v => v * renderScale / shownZoom)
         const rect = [...imageRects].reverse()
             .find(([x0, y0, x1, y1]) => dx >= x0 && dx < x1 && dy >= y0 && dy < y1)
-        return rect ? () => renderRegion(page, renderScale, rect) : null
+        if (!rect) return null
+        // On desktop, as sharp as the screen even where the page bitmap is not.
+        const dpr = isMobileWebView() ? getRenderDpr(page, shownZoom) : Math.max(1, devicePixelRatio)
+        const k = shownZoom * dpr / renderScale
+        return () => renderRegion(page, renderScale * k, rect.map(v => v * k))
     }
 
     // Build the text layer once per page and rescale it on later renders. A
