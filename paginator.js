@@ -5181,10 +5181,11 @@ export class Paginator extends HTMLElement {
             if (keepPage) await this.#whenIdle()
             // A jump while the section loaded can leave it apart from the
             // views now loaded. Joined on anyway, it would hide the sections
-            // between them (readest/readest#7883).
+            // between them (readest/readest#7883). Until the jump's target
+            // loads, no views are left at all.
             const sorted = this.#sortedViews
             const firstIndex = sorted[0]?.[0]
-            if (firstIndex != null && index !== this.#adjacentIndex(-1, firstIndex)
+            if (firstIndex == null || index !== this.#adjacentIndex(-1, firstIndex)
                 && index !== this.#adjacentIndex(1, sorted.at(-1)[0])
                 // Still the one to load before them, with no jump since
                 || keepPage && (count !== this.#goToCount || this.#prevToPreload() !== index)) {
