@@ -1017,6 +1017,12 @@ class View {
     get leadPages() {
         return Math.floor(this.#lead)
     }
+    // Its spine spread property or page breaks put its pages on their sides
+    // of a spread
+    #keepsSide = false
+    get keepsSide() {
+        return this.#keepsSide
+    }
     // Whether the iframe shows the section this view loaded and laid out.
     // Until then it holds its initial about:blank, then the incoming section.
     get rendered() {
@@ -1795,7 +1801,7 @@ class View {
         // Font-ready callbacks can run while a preload yields between phases.
         // Its range and page geometry are not initialized until first render.
         if (!this.document?.documentElement || this.document !== this.#loadedDoc) return
-        this.beforeExpand?.()
+        if (this.beforeExpand?.() === false) return
         const { documentElement } = this.document
         if (this.#column) {
             const side = this.#pagesDown ? 'height' : 'width'
@@ -1809,6 +1815,7 @@ class View {
             const toSpread = (count - startColumn % count) % count
             const secondPage = pageSpread === (this.#rtl ? 'left' : 'right') ? 1 : 0
             let lead = count > 1 && pageSpread ? (toSpread + secondPage) % count : 0
+            this.#keepsSide = !!pageSpread || this.#breakTargets.length > 0
             if (this.#breakTargets.length) this.#alignBreakTargets(columnSize, startColumn + lead)
             const contentRect = this.#contentRange.getBoundingClientRect()
             const rootRect = documentElement.getBoundingClientRect()
@@ -1846,18 +1853,21 @@ class View {
             // section doesn't fill all available columns.
             const pageCount = Math.ceil(contentSize / columnSize)
             this.#contentPages = pageCount
-            // Blank pages before a section loaded in front of the others end
-            // it on the side of a spread the next one started on, so the pages
-            // after it keep theirs
-            if (endColumn != null && count > 1 && !pageSpread && !this.#breakTargets.length)
-                lead = ((endColumn - startColumn - pageCount) % count + count) % count
+            // A section loaded in front of the others ends on the side of a
+            // spread the next one started on, so the pages after it keep
+            // theirs: blank pages go before it, or after it when its own pages
+            // keep their sides
+            const ends = endColumn != null && count > 1
+            const toEnd = columns => ((endColumn - startColumn - columns) % count + count) % count
+            if (ends && !this.#keepsSide) lead = toEnd(pageCount)
             // A `center` section has its spreads to itself, and one shorter
             // than a spread sits in the middle of it (readest#6676)
             const center = count > 1 && pageSpread === 'center' && !continued
             this.#lead = lead + (center && pageCount < count ? (count - pageCount) / 2 : 0)
-            const columns = center
+            let columns = center
                 ? Math.ceil((startColumn + lead + pageCount) / count) * count - startColumn
                 : lead + pageCount
+            if (ends) columns += toEnd(columns)
             const expandedSize = columns * columnSize
             // Shift the content past the blank pages. The document's own rects
             // include the shift, so selections and anchors map as before.
@@ -2734,8 +2744,9 @@ export class Paginator extends HTMLElement {
             endColumn: this.#endColumns.get(index),
         }
     }
-    // The views #preloadPrev loaded in front of the others, each with the
-    // column of a spread it ends on: the one the text after it started on
+    // The view #preloadPrev loaded in front of the others, with the column
+    // of a spread it ends on: the one the text after it started on. Views
+    // whose pages keep their own sides keep theirs behind it.
     #endColumns = new Map()
     // A view that changed its number of pages moves every later view's start
     // and so the side of a spread each later page falls on: lay those out
@@ -2783,7 +2794,6 @@ export class Paginator extends HTMLElement {
             if (index < i) this.#endColumns.delete(i)
         let offsetBeforeExpand = null
         let place = null
-        let sizeBefore = null
         let relayout = null
         const view = new View({
             container: this,
@@ -2793,19 +2803,17 @@ export class Paginator extends HTMLElement {
                     ? this.containerPosition : null
                 place = keepPage && !this.scrolled && !this.#relayingOut
                     && index < this.#primaryIndex ? this.#pagePlace() : null
-                sizeBefore = view.element.style[this.sideProp]
-            },
-            onExpand: () => {
                 // A turn or a finger moving the page can't have it shift under
-                // them: keep the view's size until they are done
+                // them: lay the view out once they are done
                 if (place && this.#busy) {
-                    view.element.style[this.sideProp] = sizeBefore
                     relayout ??= this.#whenIdle().then(() => {
                         relayout = null
                         if (this.#views.get(index) === view) view.expand()
                     })
-                    return
+                    return false
                 }
+            },
+            onExpand: () => {
                 this.#layOutViewsAfter(index)
                 this.#padLastPage()
                 if (place) this.#restorePage(place)
@@ -4920,13 +4928,20 @@ export class Paginator extends HTMLElement {
             || this.#renderedStart >= this.size * 5) return null
         const first = this.#sortedViews[0]?.[0]
         const index = first == null ? null : this.#adjacentIndex(-1, first)
-        return index != null && this.#isSameDirection(index) ? index : null
+        return index != null && this.#isSameDirection(index)
+            && this.#failedPrev.get(index) !== this.#goToCount ? index : null
     }
-    // `count`: the #goToCount it runs for; a jump since has its own place
+    // Sections that failed to load before the page, by the jump they failed
+    // for: tried again on the next jump, not on every turn
+    #failedPrev = new Map()
+    // `count`: the #goToCount it runs for; a jump since has its own place.
+    // A section split as it loads can turn out to end in empty chunks: go on
+    // to the one before them.
     async #preloadPrev(count = this.#goToCount) {
-        for (let index; count === this.#goToCount && (index = this.#prevToPreload()) != null;) {
+        for (let index, tried; count === this.#goToCount
+            && (index = this.#prevToPreload()) != null && index !== tried;) {
+            tried = index
             await this.#loadAdjacentSection(index, true, count)
-            if (!this.#views.has(index)) break
         }
     }
     #afterScroll(reason) {
@@ -5185,9 +5200,15 @@ export class Paginator extends HTMLElement {
             const isPrepend = this.scrolled && firstIndex != null && index < firstIndex
             startBefore = isPrepend ? this.#renderedStart : 0
             // It ends on the side of a spread the text after it starts on,
-            // which a spine spread property already keeps
-            if (keepPage && !this.#viewSpread(firstIndex).pageSpread)
-                this.#endColumns.set(index, this.#views.get(firstIndex).leadPages)
+            // which a spine spread property already keeps. Blank pages before
+            // that text move to it, so that a restyle leaves none between the
+            // sections behind the page.
+            if (keepPage) {
+                const first = this.#views.get(firstIndex)
+                if (!this.#viewSpread(firstIndex).pageSpread)
+                    this.#endColumns.set(index, first.leadPages)
+                if (!first.keepsSide) this.#endColumns.delete(firstIndex)
+            }
             const place = keepPage ? this.#pagePlace() : null
             const view = this.#createView(index, keepPage)
             if (place) this.#restorePage(place)
@@ -5266,6 +5287,7 @@ export class Paginator extends HTMLElement {
             })
             if (this.#views.get(index) !== view) return
             if (!view.document?.documentElement || !view.document.body) {
+                if (keepPage) this.#failedPrev.set(index, count)
                 await drop()
                 return
             }
@@ -5300,6 +5322,7 @@ export class Paginator extends HTMLElement {
                 else if (index === this.#primaryIndex) this.#scrollToAnchor(this.#anchor, reason)
             }
         } catch (e) {
+            if (keepPage) this.#failedPrev.set(index, count)
             console.warn(e)
             console.warn(new Error(`Failed to load adjacent section ${index}`))
         }
@@ -5311,8 +5334,12 @@ export class Paginator extends HTMLElement {
     // When reanchor is false (background pre-loading), skip re-scrolling
     // to avoid fighting with the user's current scroll position.
     async #fillVisibleArea({ reanchor = true } = {}) {
-        if (this.noPreload || this.noContinuousScroll || this.#filling) return
+        if (this.noPreload || this.noContinuousScroll) return
         const count = this.#goToCount
+        // A fill or preload still running loads the sections before the page
+        // it began at: fill this jump's place after it
+        while (this.#filling) await yieldToFrame()
+        if (count !== this.#goToCount) return
         this.#filling = true
         try {
             const { size } = this
@@ -5645,8 +5672,9 @@ export class Paginator extends HTMLElement {
         let shouldGo = await turn()
         // Wait for any in-progress background pre-loading to complete —
         // it may already be loading the section we need: once it is in,
-        // the turn goes onto its page rather than past it
-        if (shouldGo && this.#fillPromise) {
+        // the turn goes onto its page rather than past it. Not while a
+        // finger rests on the page, which the loads before it wait out.
+        if (shouldGo && this.#fillPromise && !this.#busy) {
             await this.#fillPromise
             shouldGo = await turn()
         }
