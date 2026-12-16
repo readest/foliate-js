@@ -158,19 +158,15 @@ export const planScrollModePages = ({
     return { load, evict }
 }
 
-// Live CSS transform for a scroll-mode pinch gesture. Scroll mode has no single
-// spread frame to scale, so the whole scroll container is scaled for immediate
-// visual feedback while the fingers move (instead of only re-rendering on
-// release). The scale is anchored at the centre of the viewport (in the
-// container's coordinate space); the post-pinch re-render then scrolls the
-// centre page back to the rect it occupied in this preview (see
-// #restorePinchAnchor), so the committed zoom lands without a jump.
-export const computeScrollPinchTransform = ({
-    ratio, scrollLeft, scrollTop, viewportWidth, viewportHeight,
-}) => ({
-    transform: `scale(${ratio})`,
-    transformOrigin: `${scrollLeft + viewportWidth / 2}px ${scrollTop + viewportHeight / 2}px`,
-})
+// Where a pinch puts the start edge of the pages along one axis, in view
+// coordinates. What was at `from` when the pinch began stays under the fingers,
+// now at `to`, as far as the committed layout can scroll. Pages that fit the
+// view have nowhere to go: `rest` is the share of the spare room the layout
+// leaves before them.
+export const computePinchStart = ({ start, size, view, ratio, from, to, rest = 0.5 }) => {
+    const room = view - size * ratio
+    return room >= 0 ? room * rest : clamp(to - (from - start) * ratio, room, 0)
+}
 
 // Whether pages of `size` overflow a client box of `box`, the rounded size they
 // were fitted to: pages that fill it can add up to a fraction over it.
@@ -374,42 +370,50 @@ export class FixedLayout extends HTMLElement {
     // when idle so a page that finishes loading mid-scroll can't flip its iframe
     // interactive and let its own pointer handlers hijack the native scroll.
     #scrolling = false
-    // True while a pinch gesture is live. Suppresses page load/eviction so the
+    // The live pinch: where it began and the box of the pages then, in view
+    // coordinates. In scroll mode it also suppresses page load/eviction so the
     // placeholder layout (and thus scrollTop) can't drift mid-pinch, which would
     // make the live preview and the committed zoom land in different places.
-    #pinching = false
-    // On-screen rect of the page under the viewport centre, captured from the
-    // live (still-transformed) preview at pinch end ({ index, top, left }). The
-    // commit re-render scrolls that page back to this exact rect, so the zoom
-    // lands where the preview showed it. Using the real getBoundingClientRect
-    // (not fraction maths) sidesteps gap/page-boundary and header-offset errors.
+    #pinch = null
+    // The spot of a page the fingers let go of and where on screen that was,
+    // captured from the live (still-transformed) preview at pinch end. The
+    // commit re-render scrolls the spot back there, so the zoom lands where the
+    // preview showed it. Using the real getBoundingClientRect (not fraction
+    // maths) sidesteps gap/page-boundary and header-offset errors.
     #pinchAnchor = null
-    #captureCenterPageRect() {
-        const hostRect = this.getBoundingClientRect()
-        const c = this.#scrollHorizontal
-            ? hostRect.left + this.clientWidth / 2
-            : hostRect.top + this.clientHeight / 2
-        for (const page of this.#scrollMounted) {
-            const rect = page.el.getBoundingClientRect()
-            const lo = this.#scrollHorizontal ? rect.left : rect.top
-            const hi = this.#scrollHorizontal ? rect.right : rect.bottom
-            if (lo <= c && hi > c) {
-                return { index: page.index, top: rect.top, left: rect.left }
-            }
+    #capturePinchAnchor({ x, y }) {
+        // What is drawn under the point, which is the last page there: a page
+        // that loaded during the pinch is drawn at its own size, which its
+        // placeholder takes on only once the zoom is laid out, and reaches
+        // under the next page, or shows through it where that hasn't loaded.
+        // Failing that, the nearest page.
+        const pages = this.#scrollMode
+            ? Array.from(this.#scrollMounted).sort((a, b) => a.index - b.index)
+                .map(page => ({ el: page.frame?.element ?? page.el, drawn: !!page.frame }))
+            : this.#shownFrames().map(frame => ({ el: frame.element, drawn: true }))
+        let nearest = Infinity
+        this.#pinchAnchor = null
+        for (const { el, drawn } of pages) {
+            const { left, top, right, bottom, width, height } = el.getBoundingClientRect()
+            const outside = Math.max(left - x, x - right, top - y, y - bottom)
+            const distance = drawn && outside <= 0 ? -Infinity : outside
+            if (distance > nearest) continue
+            nearest = distance
+            this.#pinchAnchor = { el, x, y, fx: (x - left) / width, fy: (y - top) / height }
         }
-        return null
     }
-    // Scroll so the captured page sits back at its pre-commit on-screen rect.
-    #restorePinchAnchor(anchor) {
-        const page = this.#scrollPages[anchor.index]
-        if (!this.#scrollMounted.has(page)) return
-        const rect = page.el.getBoundingClientRect()
-        const maxTop = Math.max(0, this.scrollHeight - this.clientHeight)
-        const maxLeft = Math.max(0, this.scrollWidth - this.clientWidth)
-        this.scrollTop = clamp(this.scrollTop + (rect.top - anchor.top), 0, maxTop)
-        if (this.#lockedPanX !== null)
-            this.#setLockedPanX(this.#lockedPanX + (rect.left - anchor.left))
-        else this.scrollLeft = clamp(this.scrollLeft + (rect.left - anchor.left), 0, maxLeft)
+    // `width` and `height` are the client box the pages were laid out for. If
+    // the zoom brought scrollbars in, the box has changed and the pages are
+    // laid out again (#observer), so the anchor stays for that.
+    #restorePinchAnchor(width = this.clientWidth, height = this.clientHeight) {
+        const { el, x, y, fx, fy } = this.#pinchAnchor
+        if (width === this.clientWidth && height === this.clientHeight) this.#pinchAnchor = null
+        if (!el.isConnected) return
+        const rect = el.getBoundingClientRect()
+        const dx = rect.left + fx * rect.width - x
+        this.scrollTop += rect.top + fy * rect.height - y
+        if (this.#lockedPanX !== null) this.#setLockedPanX(this.#lockedPanX + dx)
+        else this.scrollLeft += dx
     }
     #getScrollModePageMetrics() {
         const { starts, sizes } = this.#scrollLayout
@@ -483,6 +487,9 @@ export class FixedLayout extends HTMLElement {
                offsets; an RTL page around the renderer must not reverse them.
                Horizontal RTL scrolling sets an inline direction over this. */
             direction: ltr;
+            /* One finger scrolls natively, and the rest are for JS (see
+               #followFingers), so the browser does not zoom the window. */
+            touch-action: pan-x pan-y;
         }
         @supports (justify-content: safe center) {
           :host {
@@ -506,10 +513,6 @@ export class FixedLayout extends HTMLElement {
             /* auto (not hidden) so a zoomed page wider than the viewport can be
                panned horizontally; collapses to no scrollbar when pages fit. */
             overflow-x: auto;
-            /* Keep one-finger pan (native scroll) but reserve two-finger
-               gestures for JS so a pinch is delivered instead of triggering the
-               browser's own pinch-zoom or being swallowed by the scroller. */
-            touch-action: pan-x pan-y;
         }
         :host([flow="scrolled"]) .scroll-page {
             touch-action: pan-x pan-y;
@@ -568,6 +571,7 @@ export class FixedLayout extends HTMLElement {
         }`)
 
         this.#observer.observe(this)
+        this.#followFingers(this)
     }
     attributeChangedCallback(name, oldValue, value) {
         // A resize can move the scale factor off its attribute (#holdScale),
@@ -597,6 +601,8 @@ export class FixedLayout extends HTMLElement {
                 } else if (value !== 'scrolled' && this.#scrollMode) {
                     this.#destroyScrollMode()
                     this.#scrollMode = false
+                    // Pages kept from before scrolled mode may have the strip's `touch-action`.
+                    this.#applyPanLockToFrames()
                     this.#render()
                 }
                 break
@@ -621,21 +627,80 @@ export class FixedLayout extends HTMLElement {
             }
         }
     }
-    // `touch-action` doesn't cross an iframe boundary: a touch that lands on page
-    // content is governed by that document's own value, so the host's `pan-y`
-    // alone still leaves the page pannable sideways (#5976). Mirror the lock
-    // inside every frame, with the same horizontal-scroll-flow exemption the
-    // stylesheet makes.
-    #applyPanLock(doc) {
-        if (!doc?.documentElement) return
-        const locked = this.hasAttribute('lock-pan-x')
+    // The pan lock exempts horizontal scroll flow, as the stylesheet does.
+    get #panLocked() {
+        return this.hasAttribute('lock-pan-x')
             && !(this.getAttribute('flow') === 'scrolled'
                 && this.getAttribute('scroll-direction') === 'horizontal')
-        doc.documentElement.style.touchAction = locked ? 'pan-y' : ''
+    }
+    // `touch-action` doesn't cross an iframe boundary: a touch that lands on page
+    // content is governed by that document's own value, so the host's `pan-y`
+    // alone still leaves the page pannable sideways (#5976), and its
+    // `pan-x pan-y` lets the browser pinch-zoom on top of ours. Mirror it inside
+    // every frame.
+    #applyPanLock(doc) {
+        if (!doc?.documentElement) return
+        doc.documentElement.style.touchAction = this.#panLocked ? 'pan-y' : 'pan-x pan-y'
     }
     #applyPanLockToFrames() {
         for (const iframe of this.#root.querySelectorAll('iframe'))
             this.#applyPanLock(iframe.contentDocument)
+    }
+    // The touches down on the pages, by pointer, as last seen, and whether
+    // there have been two at once since the first came down.
+    #fingers = new Map()
+    #manyFingers = false
+    #fingersRest = { x: 0, y: 0 }
+    // The browser scrolls nothing with two fingers here: the `touch-action`
+    // that keeps its pinch-zoom off the pages turns its two-finger scroll off
+    // too. Nor does it scroll with the finger left down once the other lifts.
+    // A finger on a page other than the first finger's only sends pointer
+    // events to its own page, and pages that are scrolling take none, so it
+    // lands on the host. So the pages are moved here, from the host and every
+    // page, by as far as the middle of the fingers goes, except while they
+    // preview a zoom.
+    #followFingers(target) {
+        target.addEventListener('pointerdown', e => {
+            if (e.pointerType !== 'touch') return
+            if (e.isPrimary) {
+                this.#fingers.clear()
+                this.#manyFingers = false
+                this.#fingersRest = { x: 0, y: 0 }
+            }
+            this.#fingers.set(e.pointerId, e)
+            if (this.#fingers.size > 1) this.#manyFingers = true
+        })
+        target.addEventListener('pointermove', e => {
+            const last = this.#fingers.get(e.pointerId)
+            if (!last) return
+            this.#fingers.set(e.pointerId, e)
+            if (!this.#manyFingers || this.#pinch) return
+            const { size } = this.#fingers
+            const dx = this.#panLocked ? 0 : (e.screenX - last.screenX) / size
+            const dy = (e.screenY - last.screenY) / size
+            // The browser rounds the scroll to its pixels, which would drop
+            // the fractions of slow moves, so they are carried to the next
+            // move. Past the edge, nothing is.
+            const rest = this.#fingersRest
+            const x = this.scrollLeft - dx + rest.x
+            const y = this.scrollTop - dy + rest.y
+            this.scrollLeft = x
+            this.scrollTop = y
+            rest.x = Math.abs(x - this.scrollLeft) < 1 ? x - this.scrollLeft : 0
+            rest.y = Math.abs(y - this.scrollTop) < 1 ? y - this.scrollTop : 0
+            // A zoom yet to be laid out puts the spot the fingers let go of
+            // back where they let go, so that moves on with them.
+            if (this.#pinchAnchor) {
+                this.#pinchAnchor.x += dx
+                this.#pinchAnchor.y += dy
+            }
+        })
+        const lift = e => {
+            this.#fingers.delete(e.pointerId)
+            if (!this.#fingers.size) this.#manyFingers = false
+        }
+        target.addEventListener('pointerup', lift)
+        target.addEventListener('pointercancel', lift)
     }
     // Hand the horizontal offset between the host's scrollLeft and the strip's
     // translate as the lock's overflow-x rule turns on or off, so the page
@@ -719,7 +784,7 @@ export class FixedLayout extends HTMLElement {
 
         if (detached) {
             Object.assign(element.style, {
-                position: 'absolute',
+                position: 'fixed',
                 visibility: 'hidden',
                 pointerEvents: 'none',
             })
@@ -730,6 +795,7 @@ export class FixedLayout extends HTMLElement {
             iframe.addEventListener('load', async () => {
                 const doc = iframe.contentDocument
                 this.#applyPanLock(doc)
+                this.#followFingers(doc.defaultView)
                 iframe.dataset.sectionIndex = index
                 this.dispatchEvent(new CustomEvent('load', { detail: { doc, index } }))
                 const { width, height } = await getViewport(doc, this.defaultViewport)
@@ -984,20 +1050,9 @@ export class FixedLayout extends HTMLElement {
                 overflows(Math.max(leftHeight, rightHeight), containerHeight))
         }
         // A pinch commit overrides the default re-centring above: scroll the
-        // spread back to the on-screen rect it occupied in the live preview so
-        // the zoom doesn't jump (matters most when the page was scrolled within
-        // an overflowing zoom). See pinchEnd.
-        if (!preview && this.#pinchAnchor) {
-            const frame = this.#shownFrames()[0]
-            if (frame) {
-                const b = frame.element.getBoundingClientRect()
-                const maxTop = Math.max(0, this.scrollHeight - this.clientHeight)
-                const maxLeft = Math.max(0, this.scrollWidth - this.clientWidth)
-                this.scrollTop = clamp(this.scrollTop + (b.top - this.#pinchAnchor.top), 0, maxTop)
-                this.scrollLeft = clamp(this.scrollLeft + (b.left - this.#pinchAnchor.left), 0, maxLeft)
-            }
-            this.#pinchAnchor = null
-        }
+        // spread back to where the live preview showed it so the zoom doesn't
+        // jump. See pinchEnd.
+        if (!preview && this.#pinchAnchor) this.#restorePinchAnchor(clientWidth, clientHeight)
         if (!preview) this.#applyPendingPanX()
         return renderPromises
     }
@@ -1055,15 +1110,17 @@ export class FixedLayout extends HTMLElement {
             ? [this.#center?.element]
             : [this.#left?.element, this.#right?.element]
 
-        // Making the outgoing frames absolute collapses the host's scrollable
+        // Making the outgoing frames fixed collapses the host's scrollable
         // width, so the browser clamps the scroll offset to 0 before #render()
         // gets to read it. Under the horizontal pan lock that offset is the
         // one thing the page turn has to preserve, so snapshot it first.
         if (this.hasAttribute('lock-pan-x')) this.#pannedX = this.scrollLeft
+        // Fixed, as a hidden page drawn at another zoom would otherwise widen
+        // what this one can scroll.
         Array.from(this.#root.children).forEach(child => {
             const isVisible = visibleFrames.includes(child)
             Object.assign(child.style, {
-                position: isVisible ? 'relative' : 'absolute',
+                position: isVisible ? 'relative' : 'fixed',
                 visibility: isVisible ? 'visible' : 'hidden',
                 pointerEvents: isVisible ? 'auto' : 'none',
             })
@@ -1107,6 +1164,10 @@ export class FixedLayout extends HTMLElement {
         for (const child of Array.from(this.#root.children)) {
             child.style.display = 'none'
         }
+        // A page gets a new overlayer when it is shown again. The old one would
+        // stay in it at its old size, for the view to scroll to.
+        for (const { element } of this.#overlayers.values()) element?.remove()
+        this.#overlayers.clear()
 
         this.#scrollContainer = document.createElement('div')
         this.#scrollContainer.className = 'scroll-container'
@@ -1226,7 +1287,7 @@ export class FixedLayout extends HTMLElement {
     #scheduleScrollPages() {
         // While pinching, loading/evicting pages would resize placeholders and
         // drift the scroll position, breaking the preview-to-commit alignment.
-        if (this.#pinching) return
+        if (this.#pinch) return
         const currentIndex = this.#getScrollIndex()
         const { load, evict } = planScrollModePages({
             pages: this.#scrollPages,
@@ -1241,11 +1302,8 @@ export class FixedLayout extends HTMLElement {
     #handleScrollEvent = () => {
         // Drop iframe interaction while the host is actively scrolling so the
         // scroll stays native-smooth (the iframe's own pointer handlers can't
-        // hijack it), then restore it on settle so text selection, taps, and
-        // same-page pinch work again. (Cross-page pinch is intentionally not
-        // supported in this mode: a gesture spanning two page iframes can't be
-        // owned by one document — keeping the iframes interactive is the
-        // trade-off for native selection.)
+        // hijack it), then restore it on settle so text selection and taps work
+        // again.
         this.#updateScrollWindow()
         this.#scrolling = true
         this.#setScrollIframeInteraction(false)
@@ -1277,6 +1335,8 @@ export class FixedLayout extends HTMLElement {
         }
     }
     #destroyScrollMode(navigate = true) {
+        // A pinch on the strip ends with it: no strip loads pages during one.
+        if (this.#pinch) this.#clearPinch()
         // Use the cached scroll index because by the time attributeChangedCallback
         // fires, the CSS has already switched from block/scroll to flex layout,
         // making #getScrollIndex() return incorrect positions
@@ -1358,6 +1418,7 @@ export class FixedLayout extends HTMLElement {
             iframe.addEventListener('load', async () => {
                 const doc = iframe.contentDocument
                 this.#applyPanLock(doc)
+                this.#followFingers(doc.defaultView)
                 iframe.dataset.sectionIndex = pageData.index
                 this.dispatchEvent(new CustomEvent('load', { detail: { doc, index: pageData.index } }))
                 const { width, height } = await getViewport(doc, this.defaultViewport)
@@ -1413,7 +1474,9 @@ export class FixedLayout extends HTMLElement {
                 || frame.height !== pageData.vpHeight)) {
                 pageData.vpWidth = frame.width
                 pageData.vpHeight = frame.height
-                this.#layoutScrollPages()
+                // Under a pinch that would move the pages away from the
+                // fingers; its end lays them out.
+                if (!this.#pinch) this.#layoutScrollPages()
             }
             this.#renderScrollPage(pageData)
             this.#restoreScrollModeAnchor(scrollAnchor)
@@ -1423,7 +1486,7 @@ export class FixedLayout extends HTMLElement {
             // and taps work without first scrolling. While scrolling, leave it
             // inert (the scroll-settle handler turns it back on) so its pointer
             // handlers can't hijack the native scroll.
-            if (!this.#scrolling && !this.#pinching && frame.iframe) {
+            if (!this.#scrolling && !this.#pinch && frame.iframe) {
                 frame.iframe.style.pointerEvents = 'auto'
             }
 
@@ -1458,6 +1521,10 @@ export class FixedLayout extends HTMLElement {
                 // applies — so the translated scroll can never stack on a
                 // native one either.
                 doc.addEventListener('wheel', e => {
+                    // A pinch (ctrl+wheel) doesn't scroll, so nothing would
+                    // settle to give the pages their input back, and the rest
+                    // of the gesture would miss them.
+                    if (e.ctrlKey) return
                     this.#setScrollIframeInteraction(false)
                     const delta = computeScrollWheelDelta({
                         deltaX: e.deltaX, deltaY: e.deltaY, ctrlKey: e.ctrlKey,
@@ -1504,11 +1571,10 @@ export class FixedLayout extends HTMLElement {
         // Every page fits the strip's cross axis, so that length stands in for
         // the fit scale.
         this.#holdScale(box => this.#scrollHorizontal ? box.height : box.width)
-        // A pinch commit restores the viewport-centre anchor (both axes) so the
+        // A pinch commit restores the spot under the fingers (both axes) so the
         // zoom lands exactly where the live preview showed it; every other
         // re-render keeps the reader's vertical position via the top anchor.
-        const pinchAnchor = this.#pinchAnchor
-        const scrollAnchor = pinchAnchor ? null : this.#captureScrollModeAnchor()
+        const scrollAnchor = this.#pinchAnchor ? null : this.#captureScrollModeAnchor()
         this.#layoutScrollPages()
         for (const page of this.#scrollMounted) {
             if (page.state === 'loaded' && page.frame) {
@@ -1519,13 +1585,12 @@ export class FixedLayout extends HTMLElement {
         // clamp scrollLeft.
         if (this.#lockedPanX !== null) this.#setLockedPanX(this.#lockedPanX)
         this.#applyPendingPanX()
-        if (pinchAnchor) {
-            this.#restorePinchAnchor(pinchAnchor)
-            this.#pinchAnchor = null
-        } else {
-            this.#restoreScrollModeAnchor(scrollAnchor)
-        }
+        if (this.#pinchAnchor) this.#restorePinchAnchor(hostWidth, hostHeight)
+        else this.#restoreScrollModeAnchor(scrollAnchor)
         this.#updateScrollWindow()
+        // After a pinch, which holds page loads back, also when that left the
+        // window as it was.
+        this.#scheduleScrollPages()
     }
     #renderScrollPage(pageData) {
         const { clientWidth: hostWidth, clientHeight: hostHeight } = this
@@ -2369,46 +2434,96 @@ export class FixedLayout extends HTMLElement {
                 }
             })
     }
-    pinchZoom(ratio) {
-        // Scroll mode: scale the whole scroll container so the zoom tracks the
-        // fingers live, anchored at the viewport centre. Suppress paging and
-        // snapshot the centre anchor on the first move so the layout stays still
-        // and the commit lands exactly where the preview shows.
-        if (this.#scrollMode) {
-            if (this.#scrollContainer) {
-                // Suppress paging so the layout can't drift mid-pinch.
-                this.#pinching = true
-                const { transform, transformOrigin } = computeScrollPinchTransform({
-                    ratio,
-                    scrollLeft: this.#scrollHorizontal && this.rtl
-                        ? this.scrollWidth - this.clientWidth + this.scrollLeft
-                        : this.scrollLeft + (this.#lockedPanX ?? 0),
-                    scrollTop: this.scrollTop,
-                    viewportWidth: this.clientWidth,
-                    viewportHeight: this.clientHeight,
-                })
-                this.#scrollContainer.style.transformOrigin = transformOrigin
-                this.#scrollContainer.style.transform = transform
-            }
-            return
-        }
-        const elements = this.#shownFrames()
-            .map(frame => frame.element)
-            .filter(element => element.style.visibility !== 'hidden')
+    // Preview a zoom by `ratio`, without laying the pages out again, as the
+    // fingers move. `point` is the middle between them, or the mouse pointer,
+    // in window coordinates; without it the zoom is about the view's centre.
+    // `glide` eases into a zoom that comes in steps, such as mouse wheel notches.
+    pinchZoom(ratio, point, glide = false) {
+        // A page turned to meanwhile takes over the zoom. The one before it is
+        // hidden, or not displayed if both are on one spread.
+        const { visibility, display } = this.#pinch?.elements[0].style ?? {}
+        if (visibility === 'hidden' || display === 'none') this.#clearPinch()
+        const elements = this.#pinch?.elements ?? (this.#scrollMode
+            ? [this.#scrollContainer].filter(Boolean)
+            : this.#shownFrames().map(frame => frame.element)
+                .filter(element => element.style.visibility !== 'hidden'))
         if (!elements.length) return
-        // Scale the shown pages as one spread around its centre, which is how
-        // the committed zoom lays them out. Scaling each page around its own
-        // centre pulled the two pages of a spread apart, and the release
-        // jumped sideways (readest#6941). Offsets ignore the transform, so the
-        // origin holds still across moves.
-        const left = Math.min(...elements.map(el => el.offsetLeft))
-        const top = Math.min(...elements.map(el => el.offsetTop))
-        const right = Math.max(...elements.map(el => el.offsetLeft + el.offsetWidth))
-        const bottom = Math.max(...elements.map(el => el.offsetTop + el.offsetHeight))
-        for (const element of elements) {
-            element.style.transform = `scale(${ratio})`
-            element.style.transformOrigin = `${(left + right) / 2 - element.offsetLeft}px ${(top + bottom) / 2 - element.offsetTop}px`
+        const { clientWidth, clientHeight, scrollLeft, scrollTop } = this
+        const host = this.getBoundingClientRect()
+        const viewLeft = host.left + this.clientLeft
+        const viewTop = host.top + this.clientTop
+        const x = point ? point.x - viewLeft : clientWidth / 2
+        const y = point ? point.y - viewTop : clientHeight / 2
+        if (!this.#pinch) {
+            // Scale the pages as one about their shared corner, which is how
+            // the committed zoom lays them out. Scaling each page about its
+            // own pulled the two pages of a spread apart, and the release
+            // jumped sideways (readest#6941). A page's own transform, the spine
+            // overlap of a spread (#4857), is a shift that stays as it is, so
+            // the pages are measured where they are laid out, and it is kept
+            // outermost.
+            const transforms = elements.map(el => el.style.transform)
+            const rects = elements.map(el => {
+                const { left, top, right, bottom } = el.getBoundingClientRect()
+                const { m41: x, m42: y } = new DOMMatrixReadOnly(getComputedStyle(el).transform)
+                return { left: left - x, top: top - y, right: right - x, bottom: bottom - y }
+            })
+            const box = this.#scrollMode ? this.#scrollStripBox(rects[0]) : {
+                left: Math.min(...rects.map(rect => rect.left)),
+                top: Math.min(...rects.map(rect => rect.top)),
+                right: Math.max(...rects.map(rect => rect.right)),
+                bottom: Math.max(...rects.map(rect => rect.bottom)),
+            }
+            // `will-change` scales the pages as they are drawn, instead of
+            // drawing them again for every step.
+            elements.forEach((el, i) => Object.assign(el.style, {
+                willChange: 'transform',
+                transformOrigin: `${box.left - rects[i].left}px ${box.top - rects[i].top}px`,
+            }))
+            this.toggleAttribute('pinching', true)
+            this.#pinch = {
+                elements, transforms, x, y, scrollLeft, scrollTop,
+                left: box.left - viewLeft, width: box.right - box.left,
+                top: box.top - viewTop, height: box.bottom - box.top,
+            }
         }
+        const pinch = this.#pinch
+        pinch.ratio = ratio
+        pinch.point = { x: x + viewLeft, y: y + viewTop }
+        // Paginated pages are centred; the strip starts where reading does.
+        const along = !this.#scrollMode ? 0.5 : this.#scrollHorizontal && this.rtl ? 1 : 0
+        const [restX, restY] = this.#scrollHorizontal ? [along, 0.5] : [0.5, along]
+        const left = computePinchStart({
+            start: pinch.left, size: pinch.width, view: clientWidth, ratio,
+            from: pinch.x, to: this.#panLocked ? pinch.x : x, rest: restX,
+        })
+        const top = computePinchStart({
+            start: pinch.top, size: pinch.height, view: clientHeight, ratio,
+            from: pinch.y, to: y, rest: restY,
+        })
+        // The browser can scroll the strip under the fingers as well.
+        const dx = left - pinch.left + scrollLeft - pinch.scrollLeft
+        const dy = top - pinch.top + scrollTop - pinch.scrollTop
+        elements.forEach((el, i) => {
+            const own = pinch.transforms[i] === 'none' ? '' : pinch.transforms[i]
+            Object.assign(el.style, {
+                transition: glide ? 'transform 150ms ease-out' : '',
+                transform: `${own} translate(${dx}px, ${dy}px) scale(${ratio})`,
+            })
+        })
+    }
+    // The box of the pages in the strip, whose container is never smaller than
+    // the view: across the strip they sit in the middle of it, along the strip
+    // at its start.
+    #scrollStripBox({ left, top, right, bottom }) {
+        const { total } = this.#scrollLayout
+        if (this.#scrollHorizontal) {
+            const inset = (bottom - top - this.clientHeight * this.#scaleFactor) / 2
+            const x = this.rtl ? right - total : left
+            return { left: x, right: x + total, top: top + inset, bottom: bottom - inset }
+        }
+        const inset = (right - left - this.clientWidth * this.#scaleFactor) / 2
+        return { left: left + inset, right: right - inset, top, bottom: top + total }
     }
     // The paginated pages on screen. Portrait shows one page of a spread and
     // hides the other with display: none, which has no rect to anchor on.
@@ -2416,42 +2531,30 @@ export class FixedLayout extends HTMLElement {
         const frames = this.#center ? [this.#center] : [this.#left, this.#right]
         return frames.filter(frame => frame?.element?.offsetWidth)
     }
+    #clearPinch() {
+        this.#pinch.elements.forEach((element, i) => {
+            element.style.removeProperty('transition')
+            element.style.transform = this.#pinch.transforms[i]
+            element.style.removeProperty('transform-origin')
+            element.style.removeProperty('will-change')
+        })
+        this.#pinch = null
+    }
     // Pass `commit` false when no zoom change follows (the pinch came back to
-    // where it started): no re-render would use the snapshot, and the next
-    // unrelated one would scroll back to it.
+    // where it started): the next unrelated render would scroll back to the
+    // anchor, so render now, as the pages may still have moved with the
+    // fingers. A cancelled pinch ends at another zoom and leaves the pages
+    // where they were.
     pinchEnd(commit = true) {
-        if (this.#scrollMode) {
-            // Snapshot the centre page's on-screen rect from the still-scaled
-            // preview, then drop the transform and resume paging. The committed
-            // zoom (scale-factor) re-renders the pages and #renderScrollMode
-            // scrolls that page back to this rect, so the zoom doesn't jump.
-            this.#pinching = false
-            if (this.#scrollContainer) {
-                if (commit) this.#pinchAnchor = this.#captureCenterPageRect()
-                this.#scrollContainer.style.removeProperty('transform')
-                this.#scrollContainer.style.removeProperty('transform-origin')
-            }
-            // The commit's re-render resumes what the pinch held back: the
-            // page loads and the pages' pointer input. Without one, do it here.
-            if (!commit) {
-                if (!this.#scrolling) this.#setScrollIframeInteraction(true)
-                this.#scheduleScrollPages()
-            }
-            return
+        const pinch = this.#pinch
+        this.toggleAttribute('pinching', false)
+        if (pinch) {
+            if (commit || pinch.ratio === 1) this.#capturePinchAnchor(pinch.point)
+            this.#clearPinch()
         }
-        // Paginated: snapshot the spread's on-screen rect from the still-scaled
-        // preview so the committed zoom (#render) can scroll it back to the same
-        // spot instead of re-centring and jumping.
-        const shown = commit && this.#shownFrames()[0]
-        if (shown) {
-            const b = shown.element.getBoundingClientRect()
-            this.#pinchAnchor = { top: b.top, left: b.left }
-        }
-        for (const frame of [this.#center, this.#left, this.#right]) {
-            if (!frame?.element) continue
-            frame.element.style.removeProperty('transform')
-            frame.element.style.removeProperty('transform-origin')
-        }
+        if (!commit && (this.#scrollMode || this.#pinchAnchor)) this.#render()
+        // Pages that loaded during the pinch take no pointer input yet.
+        if (this.#scrollMode && !this.#scrolling) this.#setScrollIframeInteraction(true)
     }
     get size() {
         // The app turns pages by `size - scrollingOverlap`; in horizontal
