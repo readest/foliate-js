@@ -4892,8 +4892,20 @@ export class Paginator extends HTMLElement {
         // settles one page earlier every time (readest#5808). A container
         // scroll that keeps the anchor on the page is not a navigation away
         // from it: keep the anchor.
-        else if (reason !== 'container-scroll' || !this.#anchorIsVisible(range))
-            this.#anchor = range
+        else if (reason !== 'container-scroll' || !this.#anchorIsVisible(range)) {
+            // A page with no text and no whole element on it (inside a tall
+            // block, or the sliver one a hair wider than the page leaves) has
+            // a range collapsed onto the section's start, and re-anchoring on
+            // that goes back to the first page (readest#8764). Hold the page
+            // by its place in the section, as #scrollToAnchor reads a fraction.
+            if (range.collapsed && !this.scrolled) {
+                const view = this.#primaryView
+                const column = (this.#renderedPage - this.#getPagesBeforeView(this.#primaryIndex))
+                    * this.columnCount - view.leadPages
+                this.#anchor = view.contentPages > 1
+                    ? Math.max(0, Math.min(1, column / (view.contentPages - 1))) : 0
+            } else this.#anchor = range
+        }
 
         const index = visibleIndex ?? this.#primaryIndex
         const primaryView = this.#primaryView
