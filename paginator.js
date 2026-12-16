@@ -1795,20 +1795,23 @@ class View {
         // Font-ready callbacks can run while a preload yields between phases.
         // Its range and page geometry are not initialized until first render.
         if (!this.document?.documentElement || this.document !== this.#loadedDoc) return
-        this.beforeExpand?.()
+        if (this.beforeExpand?.() === false) return
         const { documentElement } = this.document
         if (this.#column) {
             const side = this.#pagesDown ? 'height' : 'width'
             const otherSide = this.#pagesDown ? 'width' : 'height'
             const columnSize = this.#size / this.#columnCount
             const count = this.#columnCount
-            const { startColumn = 0, pageSpread, continued } = this.spread?.() ?? {}
+            const { startColumn = 0, pageSpread, continued, endColumn } = this.spread?.() ?? {}
             // A spine page-spread property puts the section's first page on
             // that side of a spread (the left page is the first one, or the
             // right one right to left); `center` starts a spread
             const toSpread = (count - startColumn % count) % count
             const secondPage = pageSpread === (this.#rtl ? 'left' : 'right') ? 1 : 0
-            const lead = count > 1 && pageSpread ? (toSpread + secondPage) % count : 0
+            let lead = count > 1 && pageSpread ? (toSpread + secondPage) % count : 0
+            // Its spine spread property or page breaks put its pages on their
+            // sides of a spread
+            const keepsSide = !!pageSpread || this.#breakTargets.length > 0
             if (this.#breakTargets.length) this.#alignBreakTargets(columnSize, startColumn + lead)
             const contentRect = this.#contentRange.getBoundingClientRect()
             const rootRect = documentElement.getBoundingClientRect()
@@ -1846,13 +1849,21 @@ class View {
             // section doesn't fill all available columns.
             const pageCount = Math.ceil(contentSize / columnSize)
             this.#contentPages = pageCount
+            // A section loaded in front of the others ends on the side of a
+            // spread the next one started on, so the pages after it keep
+            // theirs: blank pages go before it, or after it when its own pages
+            // keep their sides
+            const ends = endColumn != null && count > 1
+            const toEnd = columns => ((endColumn - startColumn - columns) % count + count) % count
+            if (ends && !keepsSide) lead = toEnd(pageCount)
             // A `center` section has its spreads to itself, and one shorter
             // than a spread sits in the middle of it (readest#6676)
             const center = count > 1 && pageSpread === 'center' && !continued
             this.#lead = lead + (center && pageCount < count ? (count - pageCount) / 2 : 0)
-            const columns = center
+            let columns = center
                 ? Math.ceil((startColumn + lead + pageCount) / count) * count - startColumn
                 : lead + pageCount
+            if (ends) columns += toEnd(columns)
             const expandedSize = columns * columnSize
             // Shift the content past the blank pages. The document's own rects
             // include the shift, so selections and anchors map as before.
@@ -2726,8 +2737,15 @@ export class Paginator extends HTMLElement {
             startColumn: Math.round(this.#getViewOffset(index) / (this.size / this.columnCount)),
             pageSpread: unit?.chunk === 0 ? this.sections[index]?.pageSpread : undefined,
             continued: this.#continuesSection(index),
+            endColumn: this.#endColumns.get(index),
         }
     }
+    // The views #preloadPrev loaded in front of the others, each with the
+    // column of a spread it ends on: the one the text after it started on.
+    // Each keeps that through a restyle, which can change the side of a
+    // spread it would end on: moving the page by a column instead could
+    // turn it onto the section before.
+    #endColumns = new Map()
     // A view that changed its number of pages moves every later view's start
     // and so the side of a spread each later page falls on: lay those out
     // again, in order (#viewSpread)
@@ -2758,7 +2776,9 @@ export class Paginator extends HTMLElement {
         for (let c = chunk + 1; c < count; c++) if (!split?.isEmpty(c)) return true
         return false
     }
-    #createView(index) {
+    // `keepPage`: the view goes in before the page in view, which stays put
+    // as the view lays out (#preloadPrev)
+    #createView(index, keepPage = false) {
         // Destroy existing view for this index if any
         const existing = this.#views.get(index)
         if (existing) {
@@ -2766,17 +2786,35 @@ export class Paginator extends HTMLElement {
             this.#container.removeChild(existing.element)
             this.#views.delete(index)
         }
+        // Any other view in front of those #preloadPrev loaded would leave
+        // their blank pages between them
+        if (!keepPage) for (const i of this.#endColumns.keys())
+            if (index < i) this.#endColumns.delete(i)
         let offsetBeforeExpand = null
+        let place = null
+        let relayout = null
         const view = new View({
             container: this,
             spread: () => this.#viewSpread(index),
             beforeExpand: () => {
                 offsetBeforeExpand = index < this.#primaryIndex && this.#foldsStripChange()
                     ? this.containerPosition : null
+                place = keepPage && !this.scrolled && !this.#relayingOut
+                    && index < this.#primaryIndex ? this.#pagePlace() : null
+                // A turn or a finger moving the page can't have it shift under
+                // them: lay the view out once they are done
+                if (place && this.#busy) {
+                    relayout ??= this.#whenIdle().then(() => {
+                        relayout = null
+                        if (this.#views.get(index) === view) view.expand()
+                    })
+                    return false
+                }
             },
             onExpand: () => {
                 this.#layOutViewsAfter(index)
                 this.#padLastPage()
+                if (place) this.#restorePage(place)
                 // The primary view, or one before it, reflowed: what the
                 // last relocate measured may no longer be on the page.
                 if (index <= this.#primaryIndex) this.#relocatedAt = null
@@ -2828,6 +2866,34 @@ export class Paginator extends HTMLElement {
             this.containerPosition = (offsetBefore ?? this.containerPosition)
                 + (this.#vertical ? -1 : 1) * (size - previous)
     }
+    // Where the page in view is, paginated, to keep it there while a view
+    // before it changes size: the far edge of the primary view, which the
+    // views after it don't move
+    #pagePlace() {
+        const primary = this.#primaryView
+        if (!primary) return null
+        const edge = () => {
+            const rect = primary.element.getBoundingClientRect()
+            return this.#vertical ? rect.bottom : this.#rtl ? rect.left : rect.right
+        }
+        return { edge, at: edge(), position: this.containerPosition, bounds: this.#scrollBounds?.[0] }
+    }
+    // Back on that page, by whole pages: a view before it holds whole ones
+    #restorePage({ edge, at, position, bounds }) {
+        const moved = this.containerPosition + edge() - at - position
+        this.containerPosition = position + Math.round(moved / this.size) * this.size
+        if (this.#scrollBounds && bounds != null)
+            this.#scrollBounds[0] = bounds + this.containerPosition - position
+    }
+    // A turn animates, a finger is down or a page preview shows: the page
+    // must not move under them
+    get #busy() {
+        return this.#isAnimating || this.#touchState?.active || this.#touchScrolled
+            || !!this.#pagePreview
+    }
+    async #whenIdle() {
+        while (this.#busy) await yieldToFrame()
+    }
     // Hide off-screen pre-loaded views from the accessibility tree so
     // screen-reader swipe-next does not wander into them (which would land
     // several pages into the next section instead of its first paragraph).
@@ -2867,6 +2933,7 @@ export class Paginator extends HTMLElement {
         this.#views.delete(index)
         this.#viewSizes.delete(index)
         this.#viewColumns.delete(index)
+        this.#endColumns.delete(index)
         this.#layOutViewsAfter(index)
         if (shift) this.containerPosition = position + shift
         this.#padLastPage()
@@ -4850,6 +4917,31 @@ export class Paginator extends HTMLElement {
             this.dispatchEvent(new Event('stabilized'))
         }
     }
+    // Paginated, the section before the views loaded, once the page in view
+    // is fewer than 5 pages from their start: turning back into it is then a
+    // page turn rather than a navigation, as scrolling up is in scrolled mode
+    // (readest#8748)
+    #prevToPreload() {
+        if (this.scrolled || this.noPreload || this.noContinuousScroll || !this.size
+            || this.#renderedStart >= this.size * 5) return null
+        const first = this.#sortedViews[0]?.[0]
+        const index = first == null ? null : this.#adjacentIndex(-1, first)
+        return index != null && this.#isSameDirection(index)
+            && this.#failedPrev.get(index) !== this.#goToCount ? index : null
+    }
+    // Sections that failed to load before the page, by the jump they failed
+    // for: tried again on the next jump, not on every turn
+    #failedPrev = new Map()
+    // `count`: the #goToCount it runs for; a jump since has its own place.
+    // A section split as it loads can turn out to end in empty chunks: go on
+    // to the one before them.
+    async #preloadPrev(count = this.#goToCount) {
+        for (let index, tried; count === this.#goToCount
+            && (index = this.#prevToPreload()) != null && index !== tried;) {
+            tried = index
+            await this.#loadAdjacentSection(index, true, count)
+        }
+    }
     #afterScroll(reason) {
         this.#relocatedAt = null
         // In multi-view, detect which section is primary
@@ -4861,6 +4953,13 @@ export class Paginator extends HTMLElement {
             // changing which view is primary. Re-sync a11y attributes so
             // a newly visible view stops being aria-hidden.
             this.#syncA11y()
+        }
+        if (!this.#filling && !this.#stabilizing && this.#prevToPreload() != null) {
+            this.#filling = true
+            this.#fillPromise = this.#preloadPrev().finally(() => {
+                this.#filling = false
+                this.dispatchEvent(new Event('stabilized'))
+            })
         }
         const { range, index: visibleIndex } = this.#getVisibleRange() || {}
         if (!range) {
@@ -4892,8 +4991,20 @@ export class Paginator extends HTMLElement {
         // settles one page earlier every time (readest#5808). A container
         // scroll that keeps the anchor on the page is not a navigation away
         // from it: keep the anchor.
-        else if (reason !== 'container-scroll' || !this.#anchorIsVisible(range))
-            this.#anchor = range
+        else if (reason !== 'container-scroll' || !this.#anchorIsVisible(range)) {
+            // A page with no text and no whole element on it (inside a tall
+            // block, or the sliver one a hair wider than the page leaves) has
+            // a range collapsed onto the section's start, and re-anchoring on
+            // that goes back to the first page (readest#8764). Hold the page
+            // by its place in the section, as #scrollToAnchor reads a fraction.
+            if (range.collapsed && !this.scrolled) {
+                const view = this.#primaryView
+                const column = (this.#renderedPage - this.#getPagesBeforeView(this.#primaryIndex))
+                    * this.columnCount - view.leadPages
+                this.#anchor = view.contentPages > 1
+                    ? Math.max(0, Math.min(1, column / (view.contentPages - 1))) : 0
+            } else this.#anchor = range
+        }
 
         const index = visibleIndex ?? this.#primaryIndex
         const primaryView = this.#primaryView
@@ -5051,8 +5162,10 @@ export class Paginator extends HTMLElement {
             { reanchor: !this.scrolled })
         this.#fillPromise.then(() => { this.#stabilizing = false })
     }
-    // Load an adjacent section without changing primary index
-    async #loadAdjacentSection(index) {
+    // Load an adjacent section without changing primary index. `keepPage`:
+    // paginated, a section before the views loaded that goes in without
+    // moving the page in view (#preloadPrev), for the jump `count`.
+    async #loadAdjacentSection(index, keepPage = false, count = this.#goToCount) {
         if (this.#views.has(index) || !this.#canGoToIndex(index)) return
         const unit = this.#units[index]
         if (unit?.count > 1) await this.#splitSection(unit.spine)
@@ -5062,13 +5175,18 @@ export class Paginator extends HTMLElement {
         try {
             const src = await section.load()
             const data = await section.loadContent?.()
+            // Between turns: a turn or a drag moves the page from where it was
+            if (keepPage) await this.#whenIdle()
             // A jump while the section loaded can leave it apart from the
             // views now loaded. Joined on anyway, it would hide the sections
-            // between them (readest/readest#7883).
+            // between them (readest/readest#7883). Until the jump's target
+            // loads, no views are left at all.
             const sorted = this.#sortedViews
             const firstIndex = sorted[0]?.[0]
-            if (firstIndex != null && index !== this.#adjacentIndex(-1, firstIndex)
-                && index !== this.#adjacentIndex(1, sorted.at(-1)[0])) {
+            if (firstIndex == null || index !== this.#adjacentIndex(-1, firstIndex)
+                && index !== this.#adjacentIndex(1, sorted.at(-1)[0])
+                // Still the one to load before them, with no jump since
+                || keepPage && (count !== this.#goToCount || this.#prevToPreload() !== index)) {
                 section.unload?.()
                 return
             }
@@ -5080,7 +5198,21 @@ export class Paginator extends HTMLElement {
             // before the insertion so it can be restored once the view renders.
             const isPrepend = this.scrolled && firstIndex != null && index < firstIndex
             startBefore = isPrepend ? this.#renderedStart : 0
-            const view = this.#createView(index)
+            // It ends on the side of a spread the text after it starts on,
+            // which a spine spread property already keeps
+            if (keepPage && !this.#viewSpread(firstIndex).pageSpread)
+                this.#endColumns.set(index, this.#views.get(firstIndex).leadPages)
+            const place = keepPage ? this.#pagePlace() : null
+            const view = this.#createView(index, keepPage)
+            if (place) this.#restorePage(place)
+            // Dropped before the page in view, the view leaves it in place too
+            const drop = async () => {
+                if (keepPage) await this.#whenIdle()
+                if (this.#views.get(index) !== view) return
+                const place = keepPage && index < this.#primaryIndex ? this.#pagePlace() : null
+                this.#destroyView(index)
+                if (place) this.#restorePage(place)
+            }
             const compensatePrepend = () => {
                 if (!isPrepend) return
                 const addedSize = view.element.getBoundingClientRect()[this.sideProp]
@@ -5112,7 +5244,7 @@ export class Paginator extends HTMLElement {
                 const { vertical } = getDirection(doc)
                 this.#directionCache.set(index, vertical)
                 if (vertical !== this.#verticalText) {
-                    this.#destroyView(index)
+                    await drop()
                     return
                 }
                 this.dispatchEvent(new CustomEvent('load',
@@ -5139,13 +5271,17 @@ export class Paginator extends HTMLElement {
                     // buffer. Holding it back exposes an unrendered placeholder
                     // and can make boundary navigation skip the section.
                     if (this.#getViewOffset(index) <= this.#renderedEnd + this.size) return
+                    // A hidden page runs no frames, and has no touch or
+                    // animation to wait out.
+                    if (document.hidden) return
                     await new Promise(resolve => requestAnimationFrame(resolve))
                     idleFrames = this.#touchState?.active || this.#isAnimating ? 0 : idleFrames + 1
                 }
             })
             if (this.#views.get(index) !== view) return
             if (!view.document?.documentElement || !view.document.body) {
-                this.#destroyView(index)
+                if (keepPage) this.#failedPrev.set(index, count)
+                await drop()
                 return
             }
             // Check again after the host's 'load' listeners: they can change
@@ -5155,7 +5291,7 @@ export class Paginator extends HTMLElement {
             const { vertical } = getDirection(view.document)
             this.#directionCache.set(index, vertical)
             if (vertical !== this.#verticalText) {
-                this.#destroyView(index)
+                await drop()
                 return
             }
             // Keep the previously visible content anchored: the new view added
@@ -5179,17 +5315,24 @@ export class Paginator extends HTMLElement {
                 else if (index === this.#primaryIndex) this.#scrollToAnchor(this.#anchor, reason)
             }
         } catch (e) {
+            if (keepPage) this.#failedPrev.set(index, count)
             console.warn(e)
             console.warn(new Error(`Failed to load adjacent section ${index}`))
         }
     }
     // Fill adjacent sections until at least `minPages` pages exist
     // beyond the current viewport in each direction (forward always,
-    // backward only when the primary section is short).
+    // backward when the primary section is short or, paginated, through
+    // #preloadPrev).
     // When reanchor is false (background pre-loading), skip re-scrolling
     // to avoid fighting with the user's current scroll position.
     async #fillVisibleArea({ reanchor = true } = {}) {
-        if (this.noPreload || this.noContinuousScroll || this.#filling) return
+        if (this.noPreload || this.noContinuousScroll) return
+        const count = this.#goToCount
+        // A fill or preload still running loads the sections before the page
+        // it began at: fill this jump's place after it
+        while (this.#filling) await yieldToFrame()
+        if (count !== this.#goToCount) return
         this.#filling = true
         try {
             const { size } = this
@@ -5230,6 +5373,7 @@ export class Paginator extends HTMLElement {
                 await this.#loadAdjacentSection(nextIdx)
                 if (!this.#views.has(nextIdx)) break
             }
+            await this.#preloadPrev(count)
             if (reanchor) this.#scrollToAnchor(this.#anchor)
         } finally {
             this.#filling = false
@@ -5239,8 +5383,7 @@ export class Paginator extends HTMLElement {
         }
     }
     // Trim views whose content is entirely more than 10 pages away
-    // from the current viewport. Only removes views AFTER the primary
-    // — removing views before would shift scroll position.
+    // from the current viewport, after the primary and before it.
     #trimDistantViews() {
         const { size } = this
         if (!size) return
@@ -5253,6 +5396,55 @@ export class Paginator extends HTMLElement {
                 this.#destroyView(index)
             }
         }
+        // Reading forward never released the sections already read: a long
+        // session kept every one of them mounted, and the WebContent process
+        // grew past WebKit's memory threshold, so its 30s memory check ran a
+        // full GC on the main thread and Auto Scroll hitched each time. Drop
+        // the views that end farther than the same distance behind; the
+        // backward preload brings them back when scrolling up nears them,
+        // and a page turn past the first loaded view when paginated.
+        const primary = this.#views.get(this.#primaryIndex)
+        if (!primary) return
+        // Paginated, a turn animation or a drag moves the page from where it
+        // started: shifting it under them would land on another page. A
+        // later turn releases them instead.
+        if (!this.scrolled && (this.#isAnimating || this.#touchScrolled)) return
+        const edge = () => primary.element.getBoundingClientRect()[this.sideProp === 'width' ? 'x' : 'y']
+        const viewportStart = this.#renderedStart
+        const behind = []
+        let release = 0
+        let end = 0
+        for (const [index, view] of this.#sortedViews) {
+            if (index >= this.#primaryIndex) break
+            end += view.element.getBoundingClientRect()[this.sideProp]
+            if (viewportStart - end > maxDistance) {
+                behind.push(index)
+                // Paginated, release only views that end on a page boundary:
+                // the views left then keep their pages and their sides of a
+                // spread, and the current page stays aligned.
+                if (this.scrolled || Math.abs(end / size - Math.round(end / size)) < 0.01)
+                    release = behind.length
+            }
+        }
+        if (!release) return
+        const position = this.containerPosition
+        const before = edge()
+        // #destroyView lays out the views after it again for their sides of a
+        // spread, which a release on a page boundary leaves as they were.
+        this.#relayingOut = true
+        try {
+            for (const index of behind.slice(0, release)) this.#destroyView(index)
+        } finally {
+            this.#relayingOut = false
+        }
+        // Keep the text in view where it was, whether or not scroll
+        // anchoring or #destroyView (in a vertical strip) already followed
+        // the removal.
+        this.containerPosition += edge() - before
+        // The bounds a swipe and its snap are held to were taken where the
+        // last turn landed: they move with the text.
+        if (!this.scrolled && this.#scrollBounds)
+            this.#scrollBounds[0] += this.containerPosition - position
     }
     #canGoToIndex(index) {
         return index >= 0 && index <= this.sections.length - 1
@@ -5469,12 +5661,30 @@ export class Paginator extends HTMLElement {
         if (this.#locked) return
         this.#locked = true
         const prev = dir === -1
-        const shouldGo = await (prev ? this.#scrollPrev(distance) : this.#scrollNext(distance))
+        // A section loaded before the page is blank until it renders: wait
+        // for it rather than turn onto that blank page
+        if (prev && !this.scrolled) {
+            const offset = (this.#currentPage - 1) * this.size
+            for (const [index, view] of this.#sortedViews) {
+                const start = this.#getViewOffset(index)
+                if (offset >= start - 1
+                    && offset < start + view.element.getBoundingClientRect()[this.sideProp] - 1) {
+                    if (!view.rendered) await view.loading
+                    break
+                }
+            }
+        }
+        const turn = () => prev ? this.#scrollPrev(distance) : this.#scrollNext(distance)
+        let shouldGo = await turn()
+        // Wait for any in-progress background pre-loading to complete —
+        // it may already be loading the section we need: once it is in,
+        // the turn goes onto its page rather than past it. Not while a
+        // finger rests on the page, which the loads before it wait out.
+        if (shouldGo && this.#fillPromise && !this.#busy) {
+            await this.#fillPromise
+            shouldGo = await turn()
+        }
         if (shouldGo) {
-            // Wait for any in-progress background pre-loading to complete —
-            // it may already be loading the section we need, so awaiting
-            // it lets #goTo reuse the view instead of loading from scratch
-            if (this.#fillPromise) await this.#fillPromise
             const sorted = this.#sortedViews
             const edgeIndex = prev
                 ? sorted[0]?.[0] ?? this.#primaryIndex
