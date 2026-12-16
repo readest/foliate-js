@@ -5661,6 +5661,19 @@ export class Paginator extends HTMLElement {
         if (this.#locked) return
         this.#locked = true
         const prev = dir === -1
+        // A section loaded before the page is blank until it renders: wait
+        // for it rather than turn onto that blank page
+        if (prev && !this.scrolled) {
+            const offset = (this.#currentPage - 1) * this.size
+            for (const [index, view] of this.#sortedViews) {
+                const start = this.#getViewOffset(index)
+                if (offset >= start - 1
+                    && offset < start + view.element.getBoundingClientRect()[this.sideProp] - 1) {
+                    if (!view.rendered) await view.loading
+                    break
+                }
+            }
+        }
         const turn = () => prev ? this.#scrollPrev(distance) : this.#scrollNext(distance)
         let shouldGo = await turn()
         // Wait for any in-progress background pre-loading to complete —
