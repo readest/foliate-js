@@ -3579,7 +3579,7 @@ export class Paginator extends HTMLElement {
         // (readest#8798). It lays out once the settle is over. A touch, a
         // turn or a jump made meanwhile drops the swipe.
         const view = dir ? null : this.#views.get(this.#viewAt(page * this.size))
-        const loading = dir ? this.#filling && this.#fillToWaitFor(dir)
+        const loading = dir ? (this.#filling || this.#prevPreloading) && this.#fillToWaitFor(dir)
             : page < base && view && !view.rendered && view.loading
         if (loading) {
             if (this.#vertical) this.#settleDrag(true)
@@ -4911,6 +4911,7 @@ export class Paginator extends HTMLElement {
     // scroll position.
     async #preloadNext() {
         if (this.noPreload || this.noContinuousScroll) return
+        const count = this.#goToCount
         this.#filling = true
         try {
             const { size } = this
@@ -4942,6 +4943,11 @@ export class Paginator extends HTMLElement {
             this.#filling = false
             this.dispatchEvent(new Event('stabilized'))
         }
+        // The turn into another section that started this preload couldn't
+        // start the load of the one before (#afterScroll skips it while
+        // #filling): with sections a page long, every turn back is such a
+        // turn (readest#8887)
+        this.#startPreloadPrev(count)
     }
     // Paginated, the section before the views loaded, once the page in view
     // is fewer than 5 pages from their start: turning back into it is then a
@@ -4958,6 +4964,26 @@ export class Paginator extends HTMLElement {
     // Sections that failed to load before the page, by the jump they failed
     // for: tried again on the next jump, not on every turn
     #failedPrev = new Map()
+    // The #preloadPrev a turn started, with the jump it runs for: one at a
+    // time, as two would load the same sections
+    #prevPreload = null
+    // Still running for the current jump: a turn back waits for it
+    get #prevPreloading() {
+        const preload = this.#prevPreload
+        return preload?.count === this.#goToCount ? preload.promise : null
+    }
+    #startPreloadPrev(count = this.#goToCount) {
+        if (count !== this.#goToCount || this.#prevPreloading || this.#filling
+            || this.#stabilizing || this.#prevToPreload() == null) return
+        this.#filling = true
+        const promise = this.#preloadPrev(count).finally(() => {
+            if (this.#prevPreload?.promise === promise) this.#prevPreload = null
+            this.#filling = false
+            this.dispatchEvent(new Event('stabilized'))
+        })
+        this.#prevPreload = { count, promise }
+        this.#fillPromise = promise
+    }
     // `count`: the #goToCount it runs for; a jump since has its own place.
     // A section split as it loads can turn out to end in empty chunks: go on
     // to the one before them.
@@ -4980,13 +5006,7 @@ export class Paginator extends HTMLElement {
             // a newly visible view stops being aria-hidden.
             this.#syncA11y()
         }
-        if (!this.#filling && !this.#stabilizing && this.#prevToPreload() != null) {
-            this.#filling = true
-            this.#fillPromise = this.#preloadPrev().finally(() => {
-                this.#filling = false
-                this.dispatchEvent(new Event('stabilized'))
-            })
-        }
+        this.#startPreloadPrev()
         const { range, index: visibleIndex } = this.#getVisibleRange() || {}
         if (!range) {
             // A turn or scroll can outrun a section's load onto its blank
@@ -5205,8 +5225,10 @@ export class Paginator extends HTMLElement {
     #fillToWaitFor(dir) {
         const sorted = this.#sortedViews
         const edge = (dir < 0 ? sorted[0] : sorted.at(-1))?.[0] ?? this.#primaryIndex
-        return this.#loadingSections.some(index => (index - edge) * dir < 0)
-            ? null : this.#fillPromise
+        if (this.#loadingSections.some(index => (index - edge) * dir < 0)) return null
+        // Back, also the load of the sections before the page that the fill
+        // starts as it ends (#preloadNext), or that runs on past it
+        return dir < 0 ? this.#fillPromise?.then(() => this.#prevPreloading) : this.#fillPromise
     }
     async #loadAdjacent(index, keepPage, count) {
         const unit = this.#units[index]
