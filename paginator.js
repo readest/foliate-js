@@ -4913,6 +4913,7 @@ export class Paginator extends HTMLElement {
         if (this.noPreload || this.noContinuousScroll) return
         const count = this.#goToCount
         this.#filling = true
+        this.#preloadsNext++
         try {
             const { size } = this
             const minPages = 5
@@ -4940,7 +4941,7 @@ export class Paginator extends HTMLElement {
             // re-scrolling to a stale anchor position.
             await new Promise(r => requestAnimationFrame(r))
         } finally {
-            this.#filling = false
+            this.#filling = --this.#preloadsNext > 0 || this.#prevPreload != null
             this.dispatchEvent(new Event('stabilized'))
         }
         // The turn into another section that started this preload couldn't
@@ -4969,13 +4970,16 @@ export class Paginator extends HTMLElement {
     // The running #preloadPrev a turn started: one at a time, as two would
     // load the same section
     #prevPreload = null
+    // The #preloadNext calls running: each turn into another section starts
+    // one. #filling stays set until it and #prevPreload have all ended.
+    #preloadsNext = 0
     #startPreloadPrev(count = this.#goToCount) {
         if (count !== this.#goToCount || this.#prevPreload || this.#filling
             || this.#stabilizing || this.#prevToPreload() == null) return
         this.#filling = true
         this.#fillPromise = this.#prevPreload = this.#preloadPrev(count).finally(() => {
             this.#prevPreload = null
-            this.#filling = false
+            this.#filling = this.#preloadsNext > 0
             this.dispatchEvent(new Event('stabilized'))
         })
     }
