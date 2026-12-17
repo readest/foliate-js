@@ -242,6 +242,9 @@ export class Overlayer {
         const root = this.#doc.documentElement.getBoundingClientRect()
         const rects = []
         for (const subRange of this.#splitRange(range)) {
+            const { startContainer } = subRange
+            if (isHidden(startContainer.childNodes[subRange.startOffset]
+                ?? startContainer)) continue
             // A PDF text layer (pdf.js) sets each run of text in a transparent
             // span as tall as the PDF's glyphs, in whatever font the system
             // gives its generic family. A text rect is as tall as that font's
@@ -251,9 +254,6 @@ export class Overlayer {
             // below (readest/readest#7853). Keep each rect to its span's box.
             // pdf.js sets `data-main-rotation` on every text layer it renders,
             // so a book's own `textLayer` class is left alone.
-            const { startContainer } = subRange
-            if (isHidden(startContainer.childNodes[subRange.startOffset]
-                ?? startContainer)) continue
             const box = startContainer.nodeType === Node.TEXT_NODE
                 ? startContainer.parentElement
                     ?.closest('.textLayer[data-main-rotation] span')?.getBoundingClientRect()
