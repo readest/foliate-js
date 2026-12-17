@@ -2226,6 +2226,7 @@ export class Paginator extends HTMLElement {
     #bgAnimContext = null
     #filling = false // true while #fillVisibleArea is running
     #fillPromise = null // tracks in-progress #fillVisibleArea for awaiting
+    #loadingSections = [] // the sections #loadAdjacentSection is loading
     #stabilizing = false // true while #display is stabilizing layout
     #rendered = false // true after first #display completes
     #lastLayout = null // cached layout from the last #beforeRender call
@@ -3578,7 +3579,7 @@ export class Paginator extends HTMLElement {
         // (readest#8798). It lays out once the settle is over. A touch, a
         // turn or a jump made meanwhile drops the swipe.
         const view = dir ? null : this.#views.get(this.#viewAt(page * this.size))
-        const loading = dir ? this.#filling && this.#fillPromise
+        const loading = dir ? this.#filling && this.#fillToWaitFor(dir)
             : page < base && view && !view.rendered && view.loading
         if (loading) {
             if (this.#vertical) this.#settleDrag(true)
@@ -5190,8 +5191,24 @@ export class Paginator extends HTMLElement {
     // Load an adjacent section without changing primary index. `keepPage`:
     // paginated, a section before the views loaded that goes in without
     // moving the page in view (#preloadPrev), for the jump `count`.
-    async #loadAdjacentSection(index, keepPage = false, count = this.#goToCount) {
-        if (this.#views.has(index) || !this.#canGoToIndex(index)) return
+    #loadAdjacentSection(index, keepPage = false, count = this.#goToCount) {
+        if (this.#views.has(index) || !this.#canGoToIndex(index)) return Promise.resolve()
+        const loading = this.#loadingSections
+        loading.push(index)
+        return this.#loadAdjacent(index, keepPage, count)
+            .finally(() => loading.splice(loading.indexOf(index), 1))
+    }
+    // The fill a turn past the loaded views waits for, as it can be loading
+    // the section the turn heads into. None while it loads a section on the
+    // other side, which it finishes before it gets to that one: a turn back
+    // would wait for a slow next section (readest#8857).
+    #fillToWaitFor(dir) {
+        const sorted = this.#sortedViews
+        const edge = (dir < 0 ? sorted[0] : sorted.at(-1))?.[0] ?? this.#primaryIndex
+        return this.#loadingSections.some(index => (index - edge) * dir < 0)
+            ? null : this.#fillPromise
+    }
+    async #loadAdjacent(index, keepPage, count) {
         const unit = this.#units[index]
         if (unit?.count > 1) await this.#splitSection(unit.spine)
         const section = this.sections[index]
@@ -5706,8 +5723,9 @@ export class Paginator extends HTMLElement {
         // it may already be loading the section we need: once it is in,
         // the turn goes onto its page rather than past it. Not while a
         // finger rests on the page, which the loads before it wait out.
-        if (shouldGo && this.#fillPromise && !this.#busy) {
-            await this.#fillPromise
+        const fill = shouldGo && !this.#busy && this.#fillToWaitFor(dir)
+        if (fill) {
+            await fill
             shouldGo = await turn()
         }
         if (shouldGo) {
