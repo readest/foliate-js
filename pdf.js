@@ -276,8 +276,14 @@ const placeLineBreaks = container => {
         end.style.top = `${y * 100}%`
         // Read Aloud puts a space before the <br>; it must not take up room
         end.style.whiteSpace = 'normal'
+        // WebKit has no place for a selection to start after a <br> that ends
+        // its box, so a word pressed at the next line's start was selected
+        // from the end of this line. An empty box after the <br> gives one,
+        // if it has a height.
+        const stop = br.ownerDocument.createElement('span')
+        stop.style.height = '1px'
         br.replaceWith(end)
-        end.append(br)
+        end.append(br, stop)
     }
 }
 
