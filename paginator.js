@@ -2201,6 +2201,8 @@ export class Paginator extends HTMLElement {
     // Target page offset of the turn a touch took over: a tap or a short drag
     // settles there instead of on the page the turn started from.
     #interruptedSnapTarget = null
+    // A swipe waiting for the section it heads into to load (see snap)
+    #waitingSwipe = null
     // Bumped by every programmatic scroll, so a WebKit clamp re-apply from an
     // earlier turn (startCssAnimateScroll) doesn't land on top of it.
     #scrollGen = 0
@@ -3459,7 +3461,8 @@ export class Paginator extends HTMLElement {
         }
         const horizontal = Math.abs(vx) * 2 > Math.abs(vy)
         const pages = this.#renderedPages
-        let page
+        // The page the gesture started from, and the one it turns to
+        let base, page
         if (this.#vertical && !this.#layeredTurn
             && this.hasAttribute('animated') && !this.hasAttribute('eink')) {
             // Drag-follow gestures on vertical books (readest#624): the views
@@ -3486,7 +3489,7 @@ export class Paginator extends HTMLElement {
             } else {
                 turn = 0
             }
-            const base = caught
+            base = caught
                 ? Math.round(Math.abs(interruptedTarget) / this.size)
                 : this.#renderedPage
             page = base + turn * forwardSign
@@ -3511,6 +3514,7 @@ export class Paginator extends HTMLElement {
             const sign = this.#rtl ? -1 : 1
             const [offset, a, b] = this.#scrollBounds
             const size = this.size
+            base = Math.round(Math.abs(offset) / size)
             const start = this.#renderedStart
             const end = this.#renderedEnd
             const min = Math.abs(offset) - a
@@ -3546,8 +3550,7 @@ export class Paginator extends HTMLElement {
             page = Math.floor(Math.max(min, Math.min(max, center + snapOffset)) / size)
         }
         const dir = page < 0 ? -1 : page >= pages ? 1 : null
-        const doGoTo = () => {
-            if (!dir) return
+        const doGoTo = dir => {
             const sorted = this.#sortedViews
             const edgeIndex = dir < 0
                 ? sorted[0]?.[0] ?? this.#primaryIndex
@@ -3557,21 +3560,42 @@ export class Paginator extends HTMLElement {
                 anchor: dir < 0 ? () => 1 : () => 0,
             }))
         }
-        // Out of range — skip animation, go straight to adjacent section
-        if (dir) {
-            if (this.#vertical) {
-                const sorted = this.#sortedViews
-                const edgeIndex = dir < 0
-                    ? sorted[0]?.[0] ?? this.#primaryIndex
-                    : sorted[sorted.length - 1]?.[0] ?? this.#primaryIndex
-                // Book boundary: nowhere to go, so land a caught turn or
-                // settle the drag back.
-                if (this.#adjacentIndex(dir, edgeIndex) == null) return interruptedTarget != null
-                    ? this.#scrollTo(interruptedTarget, 'snap') : this.#settleDrag()
-                this.#settleDrag(true)
-            }
-            return doGoTo()
+        // Out of range, a vertical book's drag settles first
+        if (dir && this.#vertical) {
+            const sorted = this.#sortedViews
+            const edgeIndex = dir < 0
+                ? sorted[0]?.[0] ?? this.#primaryIndex
+                : sorted[sorted.length - 1]?.[0] ?? this.#primaryIndex
+            // Book boundary: nowhere to go, so land a caught turn or
+            // settle the drag back.
+            if (this.#adjacentIndex(dir, edgeIndex) == null) return interruptedTarget != null
+                ? this.#scrollTo(interruptedTarget, 'snap') : this.#settleDrag()
+            this.#settleDrag(true)
         }
+        // The section the swipe heads into can still be loading: past the
+        // views while a fill loads it, or before the page and not rendered
+        // yet. Back on the page, wait for it as a key turn does, then turn
+        // (readest#8798). It lays out once the settle is over. A touch, a
+        // turn or a jump made meanwhile drops the swipe.
+        const view = dir ? null : this.#views.get(this.#viewAt(page * this.size))
+        const loading = dir ? this.#filling && this.#fillPromise
+            : page < base && view && !view.rendered && view.loading
+        if (loading) {
+            if (this.#vertical) this.#settleDrag(true)
+            else this.#scrollTo(this.#scrollBounds[0], 'snap')
+            const turn = dir ?? -1
+            const swipe = this.#waitingSwipe = {}
+            const count = this.#goToCount
+            return loading.then(() => this.#whenIdle()).then(() => {
+                if (this.#waitingSwipe !== swipe || count !== this.#goToCount) return
+                this.#waitingSwipe = null
+                const page = this.#currentPage + turn
+                return page >= 0 && page < this.#renderedPages
+                    ? this.#scrollToPage(page, 'snap') : doGoTo(turn)
+            })
+        }
+        // Out of range — skip animation, go straight to adjacent section
+        if (dir) return doGoTo(dir)
         this.#scrollToPage(page, 'snap')
     }
     #canHandleSingleSection(event) {
@@ -3686,6 +3710,7 @@ export class Paginator extends HTMLElement {
         return (dir < 0 ? boundary.start : boundary.end) && this.#atSectionBoundary(dir) ? dir : 0
     }
     #onTouchStart(e) {
+        this.#waitingSwipe = null
         const previousState = this.#touchState
         const replacementTouch = Boolean(previousState?.active)
         if (replacementTouch) this.#rejectLayeredGesture(previousState)
@@ -5660,6 +5685,7 @@ export class Paginator extends HTMLElement {
         if (this.#pagePreview) await this.#pagePreview
         if (this.#locked) return
         this.#locked = true
+        this.#waitingSwipe = null
         const prev = dir === -1
         // A section loaded before the page is blank until it renders: wait
         // for it rather than turn onto that blank page
