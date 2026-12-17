@@ -4939,15 +4939,17 @@ export class Paginator extends HTMLElement {
             // #filling is still true, preventing onExpand from
             // re-scrolling to a stale anchor position.
             await new Promise(r => requestAnimationFrame(r))
-            // The turn into another section that started this preload
-            // couldn't start the one before (#afterScroll skips it while
-            // #filling): with sections a page long, every turn back is such
-            // a turn (readest#8887)
-            await this.#preloadPrev(count)
         } finally {
             this.#filling = false
             this.dispatchEvent(new Event('stabilized'))
         }
+        // The turn into another section that started this preload couldn't
+        // start the load of the one before (#afterScroll skips it while
+        // #filling): with sections a page long, every turn back is such a
+        // turn (readest#8887). A turn that waits for this preload waits for
+        // that load too.
+        this.#startPreloadPrev(count)
+        await this.#prevPreload
     }
     // Paginated, the section before the views loaded, once the page in view
     // is fewer than 5 pages from their start: turning back into it is then a
@@ -4964,6 +4966,19 @@ export class Paginator extends HTMLElement {
     // Sections that failed to load before the page, by the jump they failed
     // for: tried again on the next jump, not on every turn
     #failedPrev = new Map()
+    // The running #preloadPrev a turn started: one at a time, as two would
+    // load the same section
+    #prevPreload = null
+    #startPreloadPrev(count = this.#goToCount) {
+        if (count !== this.#goToCount || this.#prevPreload || this.#filling
+            || this.#stabilizing || this.#prevToPreload() == null) return
+        this.#filling = true
+        this.#fillPromise = this.#prevPreload = this.#preloadPrev(count).finally(() => {
+            this.#prevPreload = null
+            this.#filling = false
+            this.dispatchEvent(new Event('stabilized'))
+        })
+    }
     // `count`: the #goToCount it runs for; a jump since has its own place.
     // A section split as it loads can turn out to end in empty chunks: go on
     // to the one before them.
@@ -4986,13 +5001,7 @@ export class Paginator extends HTMLElement {
             // a newly visible view stops being aria-hidden.
             this.#syncA11y()
         }
-        if (!this.#filling && !this.#stabilizing && this.#prevToPreload() != null) {
-            this.#filling = true
-            this.#fillPromise = this.#preloadPrev().finally(() => {
-                this.#filling = false
-                this.dispatchEvent(new Event('stabilized'))
-            })
-        }
+        this.#startPreloadPrev()
         const { range, index: visibleIndex } = this.#getVisibleRange() || {}
         if (!range) {
             // A turn or scroll can outrun a section's load onto its blank
