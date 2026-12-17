@@ -4911,6 +4911,7 @@ export class Paginator extends HTMLElement {
     // scroll position.
     async #preloadNext() {
         if (this.noPreload || this.noContinuousScroll) return
+        const count = this.#goToCount
         this.#filling = true
         try {
             const { size } = this
@@ -4938,6 +4939,11 @@ export class Paginator extends HTMLElement {
             // #filling is still true, preventing onExpand from
             // re-scrolling to a stale anchor position.
             await new Promise(r => requestAnimationFrame(r))
+            // The turn into another section that started this preload
+            // couldn't start the one before (#afterScroll skips it while
+            // #filling): with sections a page long, every turn back is such
+            // a turn (readest#8887)
+            await this.#preloadPrev(count)
         } finally {
             this.#filling = false
             this.dispatchEvent(new Event('stabilized'))
