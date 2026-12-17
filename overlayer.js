@@ -81,6 +81,23 @@ const floatOf = (node, offset) => {
     return getComputedStyle(el, '::first-letter').cssFloat === 'none' ? {} : { letter: el }
 }
 
+// Whether a node is not shown though it still has a layout: in a closed
+// <details>, or under `content-visibility: hidden`. A range there keeps the
+// rects it would have if shown. The element that hides its content keeps its
+// own box, so `checkVisibility` holds for it and only fails further down. An
+// element with `display: contents` has no box either, yet its content shows
+// wherever it does.
+const isHidden = node => {
+    const parent = node.parentElement
+    if (!parent?.checkVisibility) return false
+    const skipped = parent.localName === 'details' && !parent.open
+        ? node !== parent.querySelector(':scope > summary')
+        : getComputedStyle(parent).contentVisibility === 'hidden'
+    if (skipped) return true
+    if (parent.checkVisibility()) return false
+    return getComputedStyle(parent).display !== 'contents' || isHidden(parent)
+}
+
 export class Overlayer {
     #svg = createSVGElement('svg')
     #map = new Map()
@@ -235,6 +252,8 @@ export class Overlayer {
             // pdf.js sets `data-main-rotation` on every text layer it renders,
             // so a book's own `textLayer` class is left alone.
             const { startContainer } = subRange
+            if (isHidden(startContainer.childNodes[subRange.startOffset]
+                ?? startContainer)) continue
             const box = startContainer.nodeType === Node.TEXT_NODE
                 ? startContainer.parentElement
                     ?.closest('.textLayer[data-main-rotation] span')?.getBoundingClientRect()

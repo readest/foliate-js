@@ -520,6 +520,10 @@ export class View extends HTMLElement {
         }, { signal })
         doc.documentElement.addEventListener('mouseleave', () =>
             this.#hoverAnnotation(null), { signal })
+        // A <details> that opens or closes moves the text after it, and
+        // seldom resizes a paginated page, which is what redraws otherwise.
+        // `toggle` does not bubble.
+        doc.addEventListener('toggle', () => overlayer.redraw(), { capture: true, signal })
 
         const list = this.#searchResults.get(index)
         if (list) for (const item of list) this.addAnnotation(item)
