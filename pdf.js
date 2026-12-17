@@ -295,6 +295,10 @@ const renderedFor = new WeakMap()
 // The text layer built for each document, rescaled instead of rebuilt
 const textLayers = new WeakMap()
 
+// Set on the fixed-layout host while its pages preview a zoom.
+const isPinching = doc => doc.defaultView?.frameElement?.getRootNode().host
+    ?.hasAttribute('pinching')
+
 // Set up panning and selection event handlers once per iframe document
 export const setupPanningEvents = (doc) => {
     if (doc._readestEventsInitialized) return
@@ -343,6 +347,9 @@ export const setupPanningEvents = (doc) => {
                              elementUnderCursor.textContent.trim().length > 0
 
         if (!hasTextUnderneath && !hasTextSelection) {
+            // A finger is left to scroll the page natively, and more of them
+            // to the renderer.
+            if (e.pointerType === 'touch') return
             isPanning = true
             lastX = e.screenX
             lastY = e.screenY
@@ -583,16 +590,6 @@ let detailTimer = null
 const isPageTurning = doc => doc.defaultView?.frameElement?.parentElement
     ?.hasAttribute('data-page-turn-view')
 
-// Readest blends PDF canvases into the theme (`mix-blend-mode`), which would
-// let the coarse page show through the detail, so the page is cut away under it.
-const clipBase = (doc, hole) => {
-    const base = doc.querySelector('#canvas canvas')
-    if (!base) return
-    if (!hole) return base.style.removeProperty('clip-path')
-    const [l, t, r, b] = hole.map(v => `${v}px`)
-    base.style.clipPath = `polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${l} ${t}, ${r} ${t}, ${r} ${b}, ${l} ${b}, ${l} ${t})`
-}
-
 const cancelPendingDetail = doc => {
     pendingDetails.get(doc)?.task.cancel()
     pendingDetails.delete(doc)
@@ -602,16 +599,17 @@ const dropDetail = doc => {
     cancelPendingDetail(doc)
     const detail = details.get(doc)
     if (!detail) return
-    detail.canvas.remove()
+    detail.element.remove()
     detail.canvas.width = detail.canvas.height = 0
     details.delete(doc)
-    clipBase(doc, null)
 }
 
 const updateDetail = async (doc, margin = 0) => {
     // A retained turn moves the existing canvases. Re-cropping the detail to
     // the moving viewport cuts a new edge into the page and exposes a seam.
     if (isPageTurning(doc)) return
+    // Keep the page sharp under the fingers, and look again once they lift.
+    if (isPinching(doc)) return scheduleDetails()
     const source = detailSources.get(doc)
     // Where the page bitmap already matches the screen, there is nothing to add.
     if (!(source?.renderDpr < devicePixelRatio) || !getVisibleRect(doc, getDetailMargin()))
@@ -640,18 +638,30 @@ const updateDetail = async (doc, margin = 0) => {
     canvas.width = x1 - x0
     canvas.height = y1 - y0
     Object.assign(canvas.style, {
+        display: 'block',
+        width: `${canvas.width / dpr}px`,
+        height: `${canvas.height / dpr}px`,
+    })
+    // Readest blends PDF canvases into the theme (`mix-blend-mode`), which would
+    // let the coarse page show through, so the detail gets a copy of the page's
+    // background to blend with. Cutting the coarse page away under it instead
+    // takes a mask, and pieces of the page went missing while zooming, wherever
+    // the browser had yet to draw that mask.
+    const element = document.createElement('div')
+    Object.assign(element.style, {
         position: 'absolute',
         left: `${left}px`,
         top: `${top}px`,
-        width: `${canvas.width / dpr}px`,
-        height: `${canvas.height / dpr}px`,
+        isolation: 'isolate',
+        backgroundColor: 'inherit',
         pointerEvents: 'none',
     })
+    element.append(canvas)
     const viewport = page.getViewport({ scale: zoom * dpr,
         offsetX: -left * dpr, offsetY: -top * dpr })
     const task = startRender(page, { canvasContext: canvas.getContext('2d'), viewport })
     const right = left + canvas.width / dpr, bottom = top + canvas.height / dpr
-    const pending = { source, dpr, canvas, task, left, top, right, bottom }
+    const pending = { source, dpr, element, canvas, task, left, top, right, bottom }
     pendingDetails.set(doc, pending)
     try {
         await task.promise
@@ -663,6 +673,7 @@ const updateDetail = async (doc, margin = 0) => {
     if (pendingDetails.get(doc) !== pending) return
     pendingDetails.delete(doc)
     if (isPageTurning(doc)) return
+    if (isPinching(doc)) return scheduleDetails()
     if (colorMatrix) {
         const k = dpr / renderDpr
         applyPageColors(canvas, colorMatrix, imageRects.map(([a, b, c, d]) =>
@@ -671,8 +682,7 @@ const updateDetail = async (doc, margin = 0) => {
     // The last one stayed until now, so the page never shows coarse in between.
     dropDetail(doc)
     details.set(doc, pending)
-    doc.querySelector('#canvas')?.append(canvas)
-    clipBase(doc, [left, top, right, bottom])
+    doc.querySelector('#canvas')?.append(element)
     if (margin) updateDetail(doc, margin)
 }
 
