@@ -5720,7 +5720,6 @@ export class Paginator extends HTMLElement {
         return index
     }
     async #turnPage(dir, distance) {
-        const nativeCommit = this.hasAttribute('data-native-paper-commit')
         if (this.#pagePreview) await this.#pagePreview
         if (this.#locked) return
         this.#locked = true
@@ -5760,7 +5759,6 @@ export class Paginator extends HTMLElement {
                 anchor: prev ? () => 1 : () => 0,
             })
         }
-        if (!nativeCommit && (shouldGo || !this.hasAttribute('animated'))) await wait(100)
         this.#locked = false
     }
     async prev(distance) {
