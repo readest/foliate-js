@@ -5755,6 +5755,7 @@ export class Paginator extends HTMLElement {
         this.#locked = true
         try {
             while (this.#jump) await this.#whileLoading(this.#jump.catch(() => {}))
+            turn = this.#keptTurn ?? turn
             do {
                 this.#keptTurn = null
                 await this.#takeTurn(...turn)
