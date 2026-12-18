@@ -101,46 +101,41 @@ const segmenterSearch = function* (strs, query, options = {}) {
         segmenter = new Intl.Segmenter('en', { usage: 'search', granularity })
         collator = new Intl.Collator('en', { sensitivity })
     }
-    const queryLength = Array.from(segmenter.segment(query)).length
-
-    const substrArr = []
-    let strIndex = 0
-    let segments = segmenter.segment(strs[strIndex])[Symbol.iterator]()
-    main: while (strIndex < strs.length) {
-        while (substrArr.length < queryLength) {
-            const { done, value } = segments.next()
-            if (done) {
-                // the current string is exhausted
-                // move on to the next string
-                strIndex++
-                if (strIndex < strs.length) {
-                    segments = segmenter.segment(strs[strIndex])[Symbol.iterator]()
-                    continue
-                } else break main
-            }
-            const { index, segment } = value
-            // ignore formatting characters
-            if (!/[^\p{Format}]/u.test(segment)) continue
-            // normalize whitespace
-            if (/\s/u.test(segment)) {
-                if (!/\s/u.test(substrArr[substrArr.length - 1]?.segment))
-                    substrArr.push({ strIndex, index, segment: ' ' })
-                continue
-            }
-            value.strIndex = strIndex
-            substrArr.push(value)
+    const querySegments = Array.from(segmenter.segment(query), x => x.segment)
+    const queryLength = querySegments.length
+    // Each distinct segment is judged once: whether it is skipped, is a space,
+    // and whether a match can start with it. Only a window that can start a
+    // match is compared as a whole.
+    const first = querySegments[0]
+    const anyStart = collator.compare(first, '') === 0
+    const kinds = new Map()
+    const kindOf = segment => {
+        let kind = kinds.get(segment)
+        if (kind === undefined) {
+            // ignore formatting characters; normalize whitespace
+            const text = /\s/u.test(segment) ? ' ' : segment
+            kind = !/[^\p{Format}]/u.test(segment) ? null : {
+                text, start: anyStart || collator.compare(first, text) === 0 || collator.compare(text, '') === 0 }
+            kinds.set(segment, kind)
         }
-        const substr = substrArr.map(x => x.segment).join('')
-        if (collator.compare(query, substr) === 0) {
-            const endIndex = strIndex
-            const lastSeg = substrArr[substrArr.length - 1]
-            const endOffset = lastSeg.index + lastSeg.segment.length
-            const startIndex = substrArr[0].strIndex
-            const startOffset = substrArr[0].index
-            const range = { startIndex, startOffset, endIndex, endOffset }
-            yield { range, excerpt: makeExcerpt(strs, range) }
+        return kind
+    }
+    const window = []
+    for (let strIndex = 0; strIndex < strs.length; strIndex++) {
+        for (const { index, segment } of segmenter.segment(strs[strIndex])) {
+            const kind = kindOf(segment)
+            if (!kind || kind.text === ' ' && window.at(-1)?.text === ' ') continue
+            window.push({ strIndex, index, ...kind })
+            if (window.length < queryLength) continue
+            if (window[0].start
+                && collator.compare(query, window.map(x => x.text).join('')) === 0) {
+                const last = window[window.length - 1]
+                const range = { startIndex: window[0].strIndex, startOffset: window[0].index,
+                    endIndex: strIndex, endOffset: last.index + last.text.length }
+                yield { range, excerpt: makeExcerpt(strs, range) }
+            }
+            window.shift()
         }
-        substrArr.shift()
     }
 }
 
