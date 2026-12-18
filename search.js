@@ -104,10 +104,11 @@ const segmenterSearch = function* (strs, query, options = {}) {
     const querySegments = Array.from(segmenter.segment(query), x => x.segment)
     const queryLength = querySegments.length
     // Each distinct segment is judged once: whether it is skipped, is a space,
-    // and whether a match can start with it. Only a window that can start a
-    // match is compared as a whole.
+    // and whether a match can start with it: it collates like the first query
+    // segment, or the query collates as if it began with it (U+FFFF sorts after
+    // every other character, so this also keeps an expansion such as ß = ss).
+    // Only a window that can start a match is compared as a whole.
     const first = querySegments[0]
-    const anyStart = collator.compare(first, '') === 0
     const kinds = new Map()
     const kindOf = segment => {
         let kind = kinds.get(segment)
@@ -115,7 +116,8 @@ const segmenterSearch = function* (strs, query, options = {}) {
             // ignore formatting characters; normalize whitespace
             const text = /\s/u.test(segment) ? ' ' : segment
             kind = !/[^\p{Format}]/u.test(segment) ? null : {
-                text, start: anyStart || collator.compare(first, text) === 0 || collator.compare(text, '') === 0 }
+                text, start: collator.compare(first, text) === 0
+                    || collator.compare(text, query) <= 0 && collator.compare(query, text + '\uFFFF') < 0 }
             kinds.set(segment, kind)
         }
         return kind
