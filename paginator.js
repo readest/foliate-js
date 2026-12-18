@@ -2170,6 +2170,10 @@ export class Paginator extends HTMLElement {
     #anchoredAt = null
     #locked = false // while true, prevent any further navigation
     #pagePreview = null
+    // While a turn waits for a section to load, the turn asked for meanwhile:
+    // the last one, taken once that turn is done
+    #waitingForSection = false
+    #queuedTurn = null
     #cancelPagePreview = null
     #styles
     #styleMap = new WeakMap()
@@ -5721,7 +5725,7 @@ export class Paginator extends HTMLElement {
     }
     async #turnPage(dir, distance) {
         if (this.#pagePreview) await this.#pagePreview
-        if (this.#locked) return
+        if (this.#locked) return this.#queueTurn(dir, distance)
         this.#locked = true
         this.#waitingSwipe = null
         const prev = dir === -1
@@ -5733,7 +5737,7 @@ export class Paginator extends HTMLElement {
                 const start = this.#getViewOffset(index)
                 if (offset >= start - 1
                     && offset < start + view.element.getBoundingClientRect()[this.sideProp] - 1) {
-                    if (!view.rendered) await view.loading
+                    if (!view.rendered) await this.#waitForSection(view.loading)
                     break
                 }
             }
@@ -5746,7 +5750,7 @@ export class Paginator extends HTMLElement {
         // finger rests on the page, which the loads before it wait out.
         const fill = shouldGo && !this.#busy && this.#fillToWaitFor(dir)
         if (fill) {
-            await fill
+            await this.#waitForSection(fill)
             shouldGo = await turn()
         }
         if (shouldGo) {
@@ -5754,12 +5758,31 @@ export class Paginator extends HTMLElement {
             const edgeIndex = prev
                 ? sorted[0]?.[0] ?? this.#primaryIndex
                 : sorted[sorted.length - 1]?.[0] ?? this.#primaryIndex
-            await this.#goTo({
-                index: await this.#adjacentUnit(dir, edgeIndex),
-                anchor: prev ? () => 1 : () => 0,
-            })
+            const index = await this.#adjacentUnit(dir, edgeIndex)
+            await this.#waitForSection(this.#goTo({ index, anchor: prev ? () => 1 : () => 0 }))
         }
         this.#locked = false
+        const queued = this.#queuedTurn
+        this.#queuedTurn = null
+        if (queued) queued.resolve(this.#turnPage(queued.dir, queued.distance))
+    }
+    async #waitForSection(loading) {
+        this.#waitingForSection = true
+        try {
+            return await loading
+        } finally {
+            this.#waitingForSection = false
+        }
+    }
+    // A press while a turn waits for the next section isn't dropped, so a held
+    // key keeps turning through a chapter break; presses during an animated
+    // slide still are (readest #8950)
+    #queueTurn(dir, distance) {
+        if (!this.#waitingForSection) return
+        const queued = this.#queuedTurn ??= {}
+        queued.dir = dir
+        queued.distance = distance
+        return queued.promise ??= new Promise(resolve => queued.resolve = resolve)
     }
     async prev(distance) {
         return await this.#turnPage(-1, distance)
