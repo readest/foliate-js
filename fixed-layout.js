@@ -1353,6 +1353,9 @@ export class FixedLayout extends HTMLElement {
             this.#teardownScrollPage(page)
         }
         this.#scrollPages = []
+        // The next strip is measured afresh, or entering scrolled mode again
+        // would place the reader by this one's pages (page 1 at the top).
+        this.#scrollLayout = layoutScrollPages({ sizes: [], gap: 0, overlap: 0 })
         this.#scrollMounted.clear()
         this.#scrollLoadGen.clear()
         this.#scrollLoadingCount = 0
