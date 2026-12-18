@@ -366,6 +366,8 @@ export class FixedLayout extends HTMLElement {
     #scrollLoadingCount = 0
     #scrollIdleTimer = null
     #scrollCurrentIndex = -1
+    // Where the strip put #scrollCurrentIndex at its start, until it scrolls away.
+    #scrollPlacedAt = null
     // True while the host is actively scrolling. Pages load interactive only
     // when idle so a page that finishes loading mid-scroll can't flip its iframe
     // interactive and let its own pointer handlers hijack the native scroll.
@@ -451,6 +453,11 @@ export class FixedLayout extends HTMLElement {
             this.#setScrollProgression(restoredPos)
         }
         this.#scrollCurrentIndex = anchor.index
+        // A re-render keeps a page the strip was put at, also once the
+        // offset has been rounded to whole pixels.
+        const placed = anchor.fraction === 0 || (this.#scrollPlacedAt !== null
+            && Math.abs(anchor.scrollPos - this.#scrollPlacedAt) < 1)
+        this.#scrollPlacedAt = placed ? restoredPos : null
     }
     // Length of the viewport along the scroll axis.
     #scrollViewLength() {
@@ -1665,9 +1672,18 @@ export class FixedLayout extends HTMLElement {
             this.#updateScrollWindow()
         }
         this.#scrollCurrentIndex = index
+        this.#scrollPlacedAt = Math.min(start,
+            Math.max(0, this.#scrollTotalLength() - this.#scrollViewLength()))
     }
     #reportScrollLocation() {
-        const index = this.#getScrollIndex()
+        // A page the strip was put at stays the reader's page until the strip
+        // scrolls away: with pages smaller than half the view, the middle of
+        // it is on the next page, and reporting that moved the reader on a
+        // page each time a book was opened (readest #8949).
+        const placed = this.#scrollPlacedAt !== null
+            && Math.abs(this.#scrollProgression() - this.#scrollPlacedAt) < 1
+        if (!placed) this.#scrollPlacedAt = null
+        const index = placed ? this.#scrollCurrentIndex : this.#getScrollIndex()
         if (index < 0) return
         this.#scrollCurrentIndex = index
         this.dispatchEvent(new CustomEvent('relocate', { detail:
