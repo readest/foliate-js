@@ -215,16 +215,18 @@ export const startCssAnimateScroll = (element, scrollProp, startValue, endValue,
 // returns { targetOffset, promise, interrupt }: interrupt('visual') rests the
 // views where they are on screen and returns that translateX, 'abort' clears
 // them for the caller to place. The promise resolves true when interrupted.
-const slideTurnAnimation = (element, scrollProp, endValue, exitSign, width, duration, isStale, onSwap, startX = 0) => {
+// `extraElements` move with the views, as in startCssAnimateScroll.
+const slideTurnAnimation = (element, scrollProp, endValue, exitSign, width, duration, isStale, onSwap, startX = 0,
+    extraElements = []) => {
     let resolve
     const promise = new Promise(r => resolve = r)
     const done = { targetOffset: endValue, promise, interrupt: () => 0 }
-    const children = [...element.children]
-    if (document.hidden || !children.length) {
+    if (document.hidden || !element.children.length) {
         element[scrollProp] = endValue
         resolve(false)
         return done
     }
+    const children = [...element.children, ...extraElements]
     const half = duration / 2
     const exitTarget = exitSign * width
     // Scale the exit by the distance the drag already covered so a released
@@ -2144,6 +2146,10 @@ export class Paginator extends HTMLElement {
     #container
     #header
     #footer
+    #outer
+    #outerMoving
+    #outerContent
+    #outerObserver = new ResizeObserver(() => this.#clipOuter())
     #views = new Map() // Map<sectionIndex, View>
     #viewSizes = new Map() // last measured size of each view, for its growth
     #anchorOnFrameResize = null // { anchor } to restore once the primary's iframe takes a resize
@@ -2351,6 +2357,16 @@ export class Paginator extends HTMLElement {
         :host([flow="scrolled"]) #container.vertical {
             flex-direction: row;
         }
+        /* See outerLayer. */
+        #outer {
+            grid-column: 1 / -1;
+            grid-row: 1 / -1;
+            position: relative;
+            pointer-events: none;
+        }
+        #outer div {
+            position: absolute;
+        }
         #header {
             grid-column: 3 / 4;
             grid-row: 1;
@@ -2388,6 +2404,7 @@ export class Paginator extends HTMLElement {
             <div id="header"></div>
             <div id="container" part="container"></div>
             <div id="footer"></div>
+            <div id="outer"><div><div></div></div></div>
         </div>
         `
 
@@ -2396,6 +2413,11 @@ export class Paginator extends HTMLElement {
         this.#container = this.#root.getElementById('container')
         this.#header = this.#root.getElementById('header')
         this.#footer = this.#root.getElementById('footer')
+        this.#outer = this.#root.getElementById('outer')
+        this.#outerMoving = this.#outer.firstElementChild
+        this.#outerContent = this.#outerMoving.firstElementChild
+        this.#outerObserver.observe(this.#outer)
+        this.#outerObserver.observe(this.#container)
 
         this.#observer.observe(this.#container)
         const scrolledScrollRelocate = () => {
@@ -2430,6 +2452,8 @@ export class Paginator extends HTMLElement {
             }
         }, 250)
         this.#container.addEventListener('scroll', () => {
+            // The browser can scroll the container too (focus, a find).
+            this.#syncOuter()
             if (this.#pagePreview) return
             if (!this.#isAnimating) this.dispatchEvent(new Event('scroll'))
             // Keep the per-view backgrounds glued to the content while a swipe
@@ -3389,6 +3413,30 @@ export class Paginator extends HTMLElement {
     }
     set containerPosition(newVal) {
         this.#container[this.scrollProp] = newVal
+        this.#syncOuter()
+    }
+    // A layer for what belongs beside the pages, as ink drawn in the outer
+    // margins of a screen wider than them. It moves with the pages: a drag, a
+    // turn's animation and the scroll offset move it as they move the views.
+    // It shows only beside the pages, where the views, which clip what they
+    // hold, can't paint, so what a host paints in it on the pages too shows
+    // once a drag or a turn carries it past their edge.
+    get outerLayer() {
+        return this.#outerContent
+    }
+    // Where the views are clipped, on whole device pixels as the clip is.
+    #clipOuter() {
+        const snap = x => Math.round(x * devicePixelRatio) / devicePixelRatio
+        const { left } = this.#outer.getBoundingClientRect()
+        const pages = this.#container.getBoundingClientRect()
+        const [l, r] = [snap(pages.left) - left, snap(pages.right) - left]
+        this.#outer.style.clipPath = 'polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, '
+            + `${l}px 0, ${l}px 100%, ${r}px 100%, ${r}px 0, ${l}px 0)`
+    }
+    #syncOuter() {
+        const offset = this.#container[this.scrollProp] + this.#subpixelOffset
+        const axis = this.scrollProp === 'scrollLeft' ? 'X' : 'Y'
+        this.#outerContent.style.transform = `translate${axis}(${-offset}px)`
     }
     // Scroll offsets quantize to whole CSS pixels in both Blink and WebKit
     // (`scrollTop = 100.5` reads back 100 or 101), so a slow continuous scroll
@@ -3414,6 +3462,7 @@ export class Paginator extends HTMLElement {
         const axis = this.scrollProp === 'scrollLeft' ? 'X' : 'Y'
         this.#container.style.transform = value
             ? `translate${axis}(${-value}px) translateZ(0)` : ''
+        this.#syncOuter()
     }
     get scrollLocked() {
         return this.#scrollLocked
@@ -3792,7 +3841,7 @@ export class Paginator extends HTMLElement {
         if (this.#vertical && !this.scrolled && !this.#layeredTurn) {
             this.#slideTurnId++
             this.#isAnimating = false
-            const children = [...this.#container.children]
+            const children = this.#moving
             const transform = children[0] && getComputedStyle(children[0]).transform
             const m41 = transform && transform !== 'none' ? new DOMMatrix(transform).m41 : 0
             this.#dragTranslateX = m41
@@ -4198,6 +4247,10 @@ export class Paginator extends HTMLElement {
             if (this.#vtFinishing === drag) this.#vtFinishing = null
         }
     }
+    // What a drag or a turn moves: the views, and the outer layer beside them.
+    get #moving() {
+        return [...this.#container.children, this.#outerMoving]
+    }
     #dragBy(dx) {
         if (!this.#scrollBounds) return
         const [, a, b] = this.#scrollBounds
@@ -4207,7 +4260,7 @@ export class Paginator extends HTMLElement {
         const max = (forwardSign > 0 ? b : a) > 0 ? width : 0
         const min = (forwardSign > 0 ? a : b) > 0 ? -width : 0
         this.#dragTranslateX = Math.max(min, Math.min(max, this.#dragTranslateX - dx))
-        for (const el of this.#container.children) {
+        for (const el of this.#moving) {
             el.style.transition = 'none'
             el.style.transform = `translateX(${this.#dragTranslateX}px)`
         }
@@ -4218,7 +4271,7 @@ export class Paginator extends HTMLElement {
     #settleDrag(instant) {
         const startX = this.#dragTranslateX
         this.#dragTranslateX = 0
-        const children = [...this.#container.children]
+        const children = this.#moving
         if (!children.some(el => el.style.transform)) return
         const cleanup = () => {
             for (const el of children) {
@@ -4507,6 +4560,8 @@ export class Paginator extends HTMLElement {
         const { size } = this
         this.#activeScrollAnim = anim
         return anim.promise.then(interrupted => {
+            // The animation put the scroll offset where it landed.
+            this.#syncOuter()
             if (this.#activeScrollAnim === anim) this.#activeScrollAnim = null
             if (interrupted || id !== this.#slideTurnId) return
             this.#isAnimating = false
@@ -4587,8 +4642,12 @@ export class Paginator extends HTMLElement {
                     () => id !== this.#slideTurnId,
                     // Reposition the background segments for the new scroll
                     // offset while both pages are off-screen.
-                    () => this.#replaceBackground(),
+                    () => {
+                        this.#replaceBackground()
+                        this.#syncOuter()
+                    },
                     dragStartX,
+                    [this.#outerMoving],
                 )
                 return this.#trackScrollAnim(anim, id, offset, reason)
             }
@@ -4607,7 +4666,7 @@ export class Paginator extends HTMLElement {
             if (!this.hasAttribute('gpu-composite')
                 && this.#renderedViewSize > RAF_ANIMATE_SCROLL_THRESHOLD) {
                 const anim = startRafAnimateScroll(startPosition, offset, 300, easeOutQuad, x => {
-                    this.#container[this.scrollProp] = x
+                    this.containerPosition = x
                     if (!this.scrolled) this.#replaceBackground()
                 })
                 return this.#trackScrollAnim(anim, id, offset, reason)
@@ -4639,7 +4698,7 @@ export class Paginator extends HTMLElement {
                 startPosition,
                 offset,
                 300,
-                [],
+                [this.#outerMoving],
                 {
                     // Re-apply a clamped offset only while no newer turn has
                     // taken over since.
@@ -5997,6 +6056,7 @@ export class Paginator extends HTMLElement {
             this.#isAnimating = false
         }
         this.#observer.unobserve(this)
+        this.#outerObserver.disconnect()
         // A jump waiting for a preload goes nowhere once the views are gone
         this.#goToCount++
         this.#destroyAllViews()
