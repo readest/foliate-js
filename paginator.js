@@ -2169,6 +2169,10 @@ export class Paginator extends HTMLElement {
     #anchor = 0 // anchor view to a fraction (0-1), Range, or Element
     #anchoredAt = null
     #locked = false // while true, prevent any further navigation
+    #turns = null // the turn holding the lock, and the turn kept to follow it
+    #turnLoading = false // that turn waits for a section to load
+    #keptTurn = null
+    #jump = null // a jump still loading: a turn asked for meanwhile goes from where it lands
     #pagePreview = null
     #cancelPagePreview = null
     #styles
@@ -5643,13 +5647,28 @@ export class Paginator extends HTMLElement {
     }
     async goTo(target) {
         if (this.#pagePreview) await this.#pagePreview
-        if (this.#locked) return
-        const resolved = await this.#toUnitTarget(await target)
-        if (this.#canGoToIndex(resolved.index)) return this.#goTo(resolved)
+        return this.#jumpTo(async () => {
+            const resolved = await this.#toUnitTarget(await target)
+            return this.#canGoToIndex(resolved.index) ? resolved : null
+        })
     }
-    async #goToUnit(index) {
-        if (this.#locked) return
-        if (this.#canGoToIndex(index)) return this.#goTo({ index })
+    async #goToUnit(getIndex) {
+        return this.#jumpTo(async () => {
+            const index = await getIndex()
+            return this.#canGoToIndex(index) ? { index } : null
+        })
+    }
+    // A jump asked for during a turn goes once the turn lands, in place of a
+    // turn kept to follow it (readest#8950)
+    async #jumpTo(getTarget) {
+        this.#keptTurn = null
+        while (this.#locked) await yieldToFrame()
+        const jump = this.#jump = getTarget().then(target => target && this.#goTo(target))
+        try {
+            return await jump
+        } finally {
+            if (this.#jump === jump) this.#jump = null
+        }
     }
     #scrollPrev(distance) {
         if (this.#views.size === 0) return true
@@ -5721,8 +5740,40 @@ export class Paginator extends HTMLElement {
     }
     async #turnPage(dir, distance) {
         if (this.#pagePreview) await this.#pagePreview
-        if (this.#locked) return
+        if (this.#locked) {
+            // A turn asked for while one waits for a section to load goes once
+            // that one lands. Only the last one asked for is kept, so a held
+            // key stops within a page of its release (readest#8950).
+            if (!this.#turnLoading) return
+            this.#keptTurn = [dir, distance]
+            return this.#turns
+        }
+        this.#turns = this.#takeTurns(dir, distance)
+        return this.#turns
+    }
+    async #takeTurns(...turn) {
         this.#locked = true
+        try {
+            while (this.#jump) await this.#whileLoading(this.#jump.catch(() => {}))
+            do {
+                this.#keptTurn = null
+                await this.#takeTurn(...turn)
+                turn = this.#keptTurn
+            } while (turn)
+        } finally {
+            this.#locked = false
+        }
+    }
+    // Presses made meanwhile are kept (#turnPage)
+    async #whileLoading(promise) {
+        this.#turnLoading = true
+        try {
+            return await promise
+        } finally {
+            this.#turnLoading = false
+        }
+    }
+    async #takeTurn(dir, distance) {
         this.#waitingSwipe = null
         const prev = dir === -1
         // A section loaded before the page is blank until it renders: wait
@@ -5733,7 +5784,7 @@ export class Paginator extends HTMLElement {
                 const start = this.#getViewOffset(index)
                 if (offset >= start - 1
                     && offset < start + view.element.getBoundingClientRect()[this.sideProp] - 1) {
-                    if (!view.rendered) await view.loading
+                    if (!view.rendered) await this.#whileLoading(view.loading)
                     break
                 }
             }
@@ -5746,7 +5797,7 @@ export class Paginator extends HTMLElement {
         // finger rests on the page, which the loads before it wait out.
         const fill = shouldGo && !this.#busy && this.#fillToWaitFor(dir)
         if (fill) {
-            await fill
+            await this.#whileLoading(fill)
             shouldGo = await turn()
         }
         if (shouldGo) {
@@ -5754,12 +5805,9 @@ export class Paginator extends HTMLElement {
             const edgeIndex = prev
                 ? sorted[0]?.[0] ?? this.#primaryIndex
                 : sorted[sorted.length - 1]?.[0] ?? this.#primaryIndex
-            await this.#goTo({
-                index: await this.#adjacentUnit(dir, edgeIndex),
-                anchor: prev ? () => 1 : () => 0,
-            })
+            await this.#whileLoading(this.#adjacentUnit(dir, edgeIndex)
+                .then(index => this.#goTo({ index, anchor: prev ? () => 1 : () => 0 })))
         }
-        this.#locked = false
     }
     async prev(distance) {
         return await this.#turnPage(-1, distance)
@@ -5836,16 +5884,16 @@ export class Paginator extends HTMLElement {
         this.#locked = false
     }
     async prevSection() {
-        return this.#goToUnit(await this.#adjacentUnit(-1))
+        return this.#goToUnit(() => this.#adjacentUnit(-1))
     }
     async nextSection() {
-        return this.#goToUnit(await this.#adjacentUnit(1))
+        return this.#goToUnit(() => this.#adjacentUnit(1))
     }
     firstSection() {
-        return this.#goToUnit(this.sections.findIndex(section => section.linear !== 'no'))
+        return this.#goToUnit(() => this.sections.findIndex(section => section.linear !== 'no'))
     }
     lastSection() {
-        return this.#goToUnit(this.sections.findLastIndex(section => section.linear !== 'no'))
+        return this.#goToUnit(() => this.sections.findLastIndex(section => section.linear !== 'no'))
     }
     getContents() {
         const contents = []
