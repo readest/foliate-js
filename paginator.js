@@ -1460,35 +1460,46 @@ class View {
                 s = s.previousElementSibling) spacers.push(s)
             return spacers
         }
-        for (const el of this.#breakTargets) {
-            if (!el.isConnected) continue
-            const page = pageOf(el)
-            if (page == null) continue
+        const spacer = doc.createElement('foliate-spacer')
+        spacer.setAttribute(SPREAD_SPACER, '')
+        spacer.setAttribute('cfi-inert', '')
+        spacer.setAttribute('aria-hidden', 'true')
+        setStylesImportant(spacer, {
+            'display': 'block', 'height': '0', 'margin': '0', 'padding': '0',
+            'border': '0', 'break-before': 'column', 'break-after': 'column',
+        })
+        // Read every page from one layout: a spacer adds a page, so a target
+        // moves by the spacers added before it
+        const pages = this.#breakTargets.map(el => el.isConnected ? pageOf(el) : null)
+        const changes = pages.map(() => 0)
+        let added = 0
+        for (const [i, el] of this.#breakTargets.entries()) {
+            if (pages[i] == null) continue
             const anchor = anchorOf(el)
             const spacers = spacersBefore(anchor)
-            const unpadded = page - spacers.length
+            const unpadded = pages[i] + added - spacers.length
             const needed = (this.#columnCount - (firstColumn + unpadded) % this.#columnCount)
                 % this.#columnCount
             if (needed === spacers.length) continue
-            for (const spacer of spacers.slice(needed)) spacer.remove()
-            for (let i = spacers.length; i < needed; i++) {
-                const spacer = doc.createElement('foliate-spacer')
-                spacer.setAttribute(SPREAD_SPACER, '')
-                spacer.setAttribute('cfi-inert', '')
-                spacer.setAttribute('aria-hidden', 'true')
-                setStylesImportant(spacer, {
-                    'display': 'block', 'height': '0', 'margin': '0', 'padding': '0',
-                    'border': '0', 'break-before': 'column', 'break-after': 'column',
-                })
-                anchor.before(spacer)
-            }
-            // A break that doesn't move the block (inside a flex or grid box,
-            // say) can't be padded
-            if (pageOf(el) !== unpadded + needed) {
-                for (const spacer of spacersBefore(anchor)) spacer.remove()
-                this.#breakTargets = this.#breakTargets.filter(t => t !== el)
-            }
+            for (const s of spacers.slice(needed)) s.remove()
+            for (let n = spacers.length; n < needed; n++) anchor.before(spacer.cloneNode())
+            changes[i] = needed - spacers.length
+            added += changes[i]
         }
+        // A break that doesn't move the block (inside a flex or grid box, say)
+        // can't be padded: past the target before it, a target moves by its
+        // own spacers. All that don't are dropped and the rest padded again.
+        let shifted = 0
+        const stuck = new Set(this.#breakTargets.filter((el, i) => {
+            if (pages[i] == null) return false
+            const own = pageOf(el) - pages[i] - shifted
+            shifted += own
+            return own !== changes[i]
+        }))
+        if (!stuck.size) return
+        for (const el of stuck) for (const s of spacersBefore(anchorOf(el))) s.remove()
+        this.#breakTargets = this.#breakTargets.filter(t => !stuck.has(t))
+        this.#alignBreakTargets(columnSize, firstColumn)
     }
     // Atomic inline-level boxes (inline-block / inline-flex / inline-grid /
     // inline-table) cannot be fragmented across columns. When an EPUB declares
