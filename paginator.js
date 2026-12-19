@@ -2236,6 +2236,7 @@ export class Paginator extends HTMLElement {
     #scrollBounds
     #touchState
     #touchScrolled
+    #turnNeedsLayout = false
     #singleSectionTurnPending = false
     #lastVisibleRange
     // Container position #lastVisibleRange was measured at
@@ -3014,10 +3015,11 @@ export class Paginator extends HTMLElement {
             this.#scrollBounds[0] = bounds + this.containerPosition - position
     }
     // A turn animates, a finger is down or a page preview shows: the page
-    // must not move under them
+    // must not move under them. A key turn moves it under a resting finger
+    // anyway, so that finger doesn't hold back the layout the turn waits for.
     get #busy() {
-        return this.#isAnimating || this.#touchState?.active || this.#touchScrolled
-            || !!this.#pagePreview
+        return this.#isAnimating || this.#touchState?.active && !this.#turnNeedsLayout
+            || this.#touchScrolled || !!this.#pagePreview
     }
     async #whenIdle() {
         while (this.#busy) await yieldToFrame()
@@ -6088,7 +6090,14 @@ export class Paginator extends HTMLElement {
                 if (offset >= start - 1
                     && offset < start + view.element.getBoundingClientRect()[this.sideProp] - 1) {
                     const laidOut = this.#untilLaidOut(view)
-                    if (laidOut) await this.#whileLoading(laidOut)
+                    if (laidOut) {
+                        this.#turnNeedsLayout = true
+                        try {
+                            await this.#whileLoading(laidOut)
+                        } finally {
+                            this.#turnNeedsLayout = false
+                        }
+                    }
                     break
                 }
             }
