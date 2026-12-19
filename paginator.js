@@ -2235,7 +2235,12 @@ export class Paginator extends HTMLElement {
     #touchScrolled
     #singleSectionTurnPending = false
     #lastVisibleRange
-    // Container position #lastVisibleRange was measured at
+    // A view inserted before the page moves the container without scrolling
+    // the text. Keep the focus check in the same coordinates across that move.
+    #pageShift = 0
+    get #focusPosition() {
+        return this.containerPosition - this.#pageShift
+    }
     #visibleRangeAt = null
     // Container position the last #afterScroll measured, if it also detected
     // the primary view: the container's debounced scroll listener then has
@@ -2674,7 +2679,7 @@ export class Paginator extends HTMLElement {
                 // WebKit scrolls for focus from a zero-delay timer, which can
                 // run after the next frame: check that frame and the one after.
                 const check = last => {
-                    if (Math.abs(this.containerPosition - measuredAt) >= 1)
+                    if (Math.abs(this.#focusPosition - measuredAt) >= 1)
                         this.#scrollToAnchor(e.target)
                     else if (!last) requestAnimationFrame(() => check(true))
                 }
@@ -3004,8 +3009,10 @@ export class Paginator extends HTMLElement {
     #restorePage({ edge, at, position, bounds }) {
         const moved = this.containerPosition + edge() - at - position
         this.containerPosition = position + Math.round(moved / this.size) * this.size
+        const shift = this.containerPosition - position
+        this.#pageShift += shift
         if (this.#scrollBounds && bounds != null)
-            this.#scrollBounds[0] = bounds + this.containerPosition - position
+            this.#scrollBounds[0] = bounds + shift
     }
     // A turn animates, a finger is down or a page preview shows: the page
     // must not move under them
@@ -5193,7 +5200,7 @@ export class Paginator extends HTMLElement {
             this.#turnRelocate = reason
             // The focus the display gives its destination is checked against
             // this page, not the one before the jump (focusin)
-            this.#visibleRangeAt = this.containerPosition
+            this.#visibleRangeAt = this.#focusPosition
             return
         }
         this.#relocatedAt = this.#anchorRelocatedAt = null
@@ -5222,7 +5229,7 @@ export class Paginator extends HTMLElement {
         }
         this.#pendingRelocate = null
         this.#lastVisibleRange = range
-        this.#visibleRangeAt = this.containerPosition
+        this.#visibleRangeAt = this.#focusPosition
         // Anchor and navigation relocates skip primary detection, which the
         // debounced scroll listener still provides.
         if (reason !== 'anchor' && reason !== 'navigation')
