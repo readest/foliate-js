@@ -5445,9 +5445,15 @@ export class Paginator extends HTMLElement {
         // Load remaining adjacent sections progressively (non-blocking).
         // In scrolled mode, skip reanchor — browser scroll anchoring
         // preserves position when content is added above/below.
-        this.#fillPromise = this.#fillVisibleArea(
-            { reanchor: !this.scrolled })
-        this.#fillPromise.then(() => { this.#stabilizing = false })
+        this.#fillAfterJump(count, { reanchor: !this.scrolled })
+    }
+    #fillAfterJump(count, options) {
+        this.#fillPromise = this.#fillVisibleArea(options)
+        this.#fillPromise.then(() => {
+            // A previous jump's fill can finish during the next one. Its
+            // scroll events must not replace the new jump's anchor.
+            if (count === this.#goToCount) this.#stabilizing = false
+        })
     }
     // A background load's next step waits for the frame on screen to be
     // painted and for a page preview to end, unless a turn waits for the load.
@@ -5891,8 +5897,7 @@ export class Paginator extends HTMLElement {
             if (hasFocus && this.#bookMayTakeFocus()) this.focusView()
             // Load remaining adjacent sections progressively;
             // keep #stabilizing true until fill completes
-            this.#fillPromise = this.#fillVisibleArea()
-            this.#fillPromise.then(() => { this.#stabilizing = false })
+            this.#fillAfterJump(count)
         } else {
             // When direction changes, clear ALL views — no reuse possible
             // across writing-mode boundaries. When direction is unknown
