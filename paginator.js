@@ -5191,6 +5191,9 @@ export class Paginator extends HTMLElement {
         // A section's first display relocates once its page is painted (#display)
         if (this.#revealing) {
             this.#turnRelocate = reason
+            // The focus the display gives its destination is checked against
+            // this page, not the one before the jump (focusin)
+            this.#visibleRangeAt = this.containerPosition
             return
         }
         this.#relocatedAt = this.#anchorRelocatedAt = null
