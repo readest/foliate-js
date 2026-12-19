@@ -3013,6 +3013,8 @@ export class Paginator extends HTMLElement {
         this.containerPosition = position + Math.round(moved / this.size) * this.size
         if (this.#scrollBounds && bounds != null)
             this.#scrollBounds[0] = bounds + this.containerPosition - position
+        // What a finger on the page measured as it went down
+        this.#bgAnimContext = null
     }
     // A turn animates, a finger is down or a page preview shows: the page
     // must not move under them. A key turn moves it under a resting finger
@@ -3026,9 +3028,11 @@ export class Paginator extends HTMLElement {
     }
     // A view before the page is blank until its section renders, and holds
     // only its first page until a layout put off for a turn or a finger gives
-    // it all of them: what a turn onto it waits for, or null
+    // it all of them: what a turn onto it waits for, or null. Laid out again,
+    // it has them already.
     #untilLaidOut(view) {
-        return view.rendered ? view.relayout : view.loading.then(() => view.relayout)
+        const putOff = () => view.contentPages ? null : view.relayout
+        return view.rendered ? putOff() : view.loading.then(putOff)
     }
     // Hide off-screen pre-loaded views from the accessibility tree so
     // screen-reader swipe-next does not wander into them (which would land
