@@ -2684,9 +2684,12 @@ export class Paginator extends HTMLElement {
                 // browser's scroll first and make it look settled.
                 const measuredAt = this.#visibleRangeAt
                 if (measuredAt == null) return
+                const gen = this.#scrollGen
                 // WebKit scrolls for focus from a zero-delay timer, which can
                 // run after the next frame: check that frame and the one after.
                 const check = last => {
+                    // A page turn since focus moved the container itself.
+                    if (gen !== this.#scrollGen) return
                     if (Math.abs(this.#focusPosition - measuredAt) >= 1)
                         this.#scrollToAnchor(e.target)
                     else if (!last) requestAnimationFrame(() => check(true))
