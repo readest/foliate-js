@@ -2513,13 +2513,17 @@ export class Paginator extends HTMLElement {
                 // The scroll of an anchor or navigation relocate (opening a
                 // book at its position) needs a second pass only if the
                 // primary view it left undetected is another one.
+                let place = null
                 if (this.#anchoredHere()) {
                     const primary = this.#primaryIndex
+                    // A section that starts beside the end of the one before
+                    // is not the primary one, but it is where the reader is.
+                    place = this.#anchorInView()
                     this.#detectPrimaryView()
                     this.#syncA11y()
                     if (this.#primaryIndex === primary) return
                 }
-                this.#afterScroll('container-scroll')
+                this.#afterScroll('container-scroll', place)
             }
         }, 250)
         this.#container.addEventListener('scroll', () => {
@@ -5056,6 +5060,13 @@ export class Paginator extends HTMLElement {
             this.#getRectMapper(targetView))
         return range ? { range, index: this.#primaryIndex } : undefined
     }
+    // The anchor as a place that holds whichever section is the primary one: a
+    // fraction counts in the primary one, so take what is on screen of it.
+    #anchorInView() {
+        if (typeof this.#anchor !== 'number') return this.#anchor
+        const range = this.#getVisibleRange()?.range
+        return range?.collapsed ? null : range
+    }
     // Whether the current Range anchor starts inside the visible range.
     // Fraction and Element anchors are never considered visible, so they
     // keep being replaced by the visible range as before.
@@ -5187,7 +5198,8 @@ export class Paginator extends HTMLElement {
         return this.#anchorRelocatedAt != null
             && Math.abs(this.containerPosition - this.#anchorRelocatedAt) < 1
     }
-    #afterScroll(reason) {
+    // `place`: the anchor to keep, rather than take the page's start for it
+    #afterScroll(reason, place = null) {
         // A section's first display relocates once its page is painted (#display)
         if (this.#revealing) {
             this.#turnRelocate = reason
@@ -5239,6 +5251,7 @@ export class Paginator extends HTMLElement {
         // settles one page earlier every time (readest#5808). A container
         // scroll that keeps the anchor on the page is not a navigation away
         // from it: keep the anchor.
+        else if (place) this.#anchor = place
         else if (reason !== 'container-scroll' || !this.#anchorIsVisible(range)) {
             // A page with no text and no whole element on it (inside a tall
             // block, or the sliver one a hair wider than the page leaves) has
