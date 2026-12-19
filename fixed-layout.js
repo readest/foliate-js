@@ -1965,8 +1965,11 @@ export class FixedLayout extends HTMLElement {
             turn.width = width
             turn.height = height
             const origin = this.getBoundingClientRect()
-            for (const frame of turn.outgoing) {
-                const rect = frame.element.getBoundingClientRect()
+            // Snapshot the entire spread before taking any page out of flex layout.
+            // Otherwise the remaining page is measured after it has already moved.
+            const outgoingRects = turn.outgoing.map(frame => frame.element.getBoundingClientRect())
+            for (const [i, frame] of turn.outgoing.entries()) {
+                const rect = outgoingRects[i]
                 turn.saved.push({ frame, style: frame.element.style.cssText })
                 const x = rect.left - origin.left, y = rect.top - origin.top
                 Object.assign(frame.element.style, {
