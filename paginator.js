@@ -975,6 +975,9 @@ class View {
     fontReady = Promise.resolve()
     // Settles when the load in progress ends, the view rendered or dropped
     loading = Promise.resolve()
+    // While the container puts off laying the rendered view out (its
+    // `beforeExpand` returned false), settles once it has
+    relayout = null
     #endLoad = null
     constructor({ container, onExpand, beforeExpand, spread, pageCache }) {
         this.container = container
@@ -2907,7 +2910,6 @@ export class Paginator extends HTMLElement {
             if (index < i) this.#endColumns.delete(i)
         let offsetBeforeExpand = null
         let place = null
-        let relayout = null
         const cache = this.#pageCache
         const view = new View({
             container: this,
@@ -2920,8 +2922,8 @@ export class Paginator extends HTMLElement {
                 // A turn or a finger moving the page can't have it shift under
                 // them: lay the view out once they are done
                 if (place && this.#busy) {
-                    relayout ??= this.#whenIdle().then(() => {
-                        relayout = null
+                    view.relayout ??= this.#whenIdle().then(() => {
+                        view.relayout = null
                         if (this.#views.get(index) === view) view.expand()
                     })
                     return false
@@ -3015,6 +3017,12 @@ export class Paginator extends HTMLElement {
     }
     async #whenIdle() {
         while (this.#busy) await yieldToFrame()
+    }
+    // A view before the page is blank until its section renders, and holds
+    // only its first page until a layout put off for a turn or a finger gives
+    // it all of them: what a turn onto it waits for, or null
+    #untilLaidOut(view) {
+        return view.rendered ? view.relayout : view.loading.then(() => view.relayout)
     }
     // Hide off-screen pre-loaded views from the accessibility tree so
     // screen-reader swipe-next does not wander into them (which would land
@@ -3726,13 +3734,13 @@ export class Paginator extends HTMLElement {
             this.#settleDrag(true)
         }
         // The section the swipe heads into can still be loading: past the
-        // views while a fill loads it, or before the page and not rendered
-        // yet. Back on the page, wait for it as a key turn does, then turn
-        // (readest#8798). It lays out once the settle is over. A touch, a
-        // turn or a jump made meanwhile drops the swipe.
+        // views while a fill loads it, or before the page and not rendered or
+        // laid out yet (readest#9008). Back on the page, wait for it as a key
+        // turn does, then turn (readest#8798). It lays out once the settle is
+        // over. A touch, a turn or a jump made meanwhile drops the swipe.
         const view = dir ? null : this.#views.get(this.#viewAt(page * this.size))
         const loading = dir ? (this.#filling || this.#prevPreloading) && this.#fillToWaitFor(dir)
-            : page < base && view && !view.rendered && view.loading
+            : page < base && view && this.#untilLaidOut(view)
         if (loading) {
             if (this.#vertical) this.#settleDrag(true)
             else this.#scrollTo(this.#scrollBounds[0], 'snap')
@@ -6058,15 +6066,16 @@ export class Paginator extends HTMLElement {
         this.#turnAt = performance.now()
         this.#turnShown = false
         const prev = dir === -1
-        // A section loaded before the page is blank until it renders: wait
-        // for it rather than turn onto that blank page
+        // A section loaded before the page is blank until it renders, and one
+        // page long until laid out: wait for it rather than turn onto that page
         if (prev && !this.scrolled) {
             const offset = (this.#currentPage - 1) * this.size
             for (const [index, view] of this.#sortedViews) {
                 const start = this.#getViewOffset(index)
                 if (offset >= start - 1
                     && offset < start + view.element.getBoundingClientRect()[this.sideProp] - 1) {
-                    if (!view.rendered) await this.#whileLoading(view.loading)
+                    const laidOut = this.#untilLaidOut(view)
+                    if (laidOut) await this.#whileLoading(laidOut)
                     break
                 }
             }
