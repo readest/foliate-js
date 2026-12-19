@@ -2236,6 +2236,7 @@ export class Paginator extends HTMLElement {
     #scrollBounds
     #touchState
     #touchScrolled
+    #turnNeedsLayout = false
     #singleSectionTurnPending = false
     #lastVisibleRange
     // Container position #lastVisibleRange was measured at
@@ -3012,21 +3013,26 @@ export class Paginator extends HTMLElement {
         this.containerPosition = position + Math.round(moved / this.size) * this.size
         if (this.#scrollBounds && bounds != null)
             this.#scrollBounds[0] = bounds + this.containerPosition - position
+        // What a finger on the page measured as it went down
+        this.#bgAnimContext = null
     }
     // A turn animates, a finger is down or a page preview shows: the page
-    // must not move under them
+    // must not move under them. A key turn moves it under a resting finger
+    // anyway, so that finger doesn't hold back the layout the turn waits for.
     get #busy() {
-        return this.#isAnimating || this.#touchState?.active || this.#touchScrolled
-            || !!this.#pagePreview
+        return this.#isAnimating || this.#touchState?.active && !this.#turnNeedsLayout
+            || this.#touchScrolled || !!this.#pagePreview
     }
     async #whenIdle() {
         while (this.#busy) await yieldToFrame()
     }
     // A view before the page is blank until its section renders, and holds
     // only its first page until a layout put off for a turn or a finger gives
-    // it all of them: what a turn onto it waits for, or null
+    // it all of them: what a turn onto it waits for, or null. Laid out again,
+    // it has them already.
     #untilLaidOut(view) {
-        return view.rendered ? view.relayout : view.loading.then(() => view.relayout)
+        const putOff = () => view.contentPages ? null : view.relayout
+        return view.rendered ? putOff() : view.loading.then(putOff)
     }
     // Hide off-screen pre-loaded views from the accessibility tree so
     // screen-reader swipe-next does not wander into them (which would land
@@ -6093,7 +6099,14 @@ export class Paginator extends HTMLElement {
                 if (offset >= start - 1
                     && offset < start + view.element.getBoundingClientRect()[this.sideProp] - 1) {
                     const laidOut = this.#untilLaidOut(view)
-                    if (laidOut) await this.#whileLoading(laidOut)
+                    if (laidOut) {
+                        this.#turnNeedsLayout = true
+                        try {
+                            await this.#whileLoading(laidOut)
+                        } finally {
+                            this.#turnNeedsLayout = false
+                        }
+                    }
                     break
                 }
             }
