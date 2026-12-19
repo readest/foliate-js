@@ -743,8 +743,11 @@ export class View extends HTMLElement {
         yield 'done'
     }
     clearSearch() {
+        // Only a rendered section has highlights to remove; resolving each
+        // result's CFI would load the document of every section with one
+        const overlayers = this.renderer.getContents().map(x => x.overlayer).filter(Boolean)
         for (const list of this.#searchResults.values())
-            for (const item of list) this.deleteAnnotation(item)
+            for (const { value } of list) for (const o of overlayers) o.remove(value)
         this.#searchResults.clear()
     }
     async initTTS(granularity = 'word', nodeFilter, highlighter) {
