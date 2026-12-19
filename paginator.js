@@ -2606,12 +2606,19 @@ export class Paginator extends HTMLElement {
             // such as the window becoming active again, stays put.
             doc.addEventListener('focusin', e => {
                 if (this.scrolled || e.target === doc.body) return
-                // NOTE: `requestAnimationFrame` is needed in WebKit
-                requestAnimationFrame(() => {
-                    if (this.#visibleRangeAt != null
-                        && Math.abs(this.containerPosition - this.#visibleRangeAt) >= 1)
+                // Compare with where the paginator was before the focus: on a
+                // slow frame the debounced scroll listener can measure the
+                // browser's scroll first and make it look settled.
+                const measuredAt = this.#visibleRangeAt
+                if (measuredAt == null) return
+                // WebKit scrolls for focus from a zero-delay timer, which can
+                // run after the next frame: check that frame and the one after.
+                const check = last => {
+                    if (Math.abs(this.containerPosition - measuredAt) >= 1)
                         this.#scrollToAnchor(e.target)
-                })
+                    else if (!last) requestAnimationFrame(() => check(true))
+                }
+                requestAnimationFrame(() => check(false))
             })
         })
 
