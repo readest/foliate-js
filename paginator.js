@@ -2253,6 +2253,8 @@ export class Paginator extends HTMLElement {
     #turnRelocate = null
     // Set while #display scrolls to its anchor: the relocate waits.
     #revealing = false
+    // Set while #focusDestination focuses an element, which scrolls nothing.
+    #focusingDestination = false
     // What #paintPaginatedBackground last painted, to skip painting it again.
     #paintedBackground = null
     #scrollLocked = false
@@ -2666,6 +2668,11 @@ export class Paginator extends HTMLElement {
             // such as the window becoming active again, stays put.
             doc.addEventListener('focusin', e => {
                 if (this.scrolled || e.target === doc.body) return
+                // A navigation's own focus scrolls nothing. A section's first
+                // display relocates after this focus, so the visible range
+                // would still be the old page's, and the jump would look like
+                // a scroll made for focus.
+                if (this.#focusingDestination) return
                 // Compare with where the paginator was before the focus: on a
                 // slow frame the debounced scroll listener can measure the
                 // browser's scroll first and make it look settled.
@@ -4978,7 +4985,12 @@ export class Paginator extends HTMLElement {
             node.tabIndex = -1
             node.style.outline = 'none'
         }
-        node.focus({ preventScroll: true })
+        this.#focusingDestination = true
+        try {
+            node.focus({ preventScroll: true })
+        } finally {
+            this.#focusingDestination = false
+        }
     }
     // Get the pixel offset of a view within the container
     #getViewOffset(index) {
