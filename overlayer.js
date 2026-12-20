@@ -116,16 +116,28 @@ export const getClip = (el, clips) => {
     let clip = getClip(el.parentElement, clips)
     // a box does not cut off what is positioned from an element outside it
     if (clip && /absolute|fixed/.test(style.position)) clip = getClip(el.offsetParent, clips)
-    if (/auto|scroll/.test(style.overflow)
-        && (el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight)) {
-        // inside the border and the scrollbars; the box can be scaled
-        const box = el.getBoundingClientRect()
-        const scale = box.width / el.offsetWidth || 1
-        const left = box.left + el.clientLeft * scale
-        const top = box.top + el.clientTop * scale
-        const inner = { left, top,
-            right: left + el.clientWidth * scale, bottom: top + el.clientHeight * scale }
-        clip = clip ? intersect(clip, inner) : inner
+    if (/auto|scroll/.test(style.overflow)) {
+        // Glyphs can be taller than their line and stick out of a box that has
+        // nothing to scroll to, like a formula in the text. An inline box has
+        // no client size.
+        const slack = parseFloat(style.fontSize) / 2
+        const { clientWidth, clientHeight } = el
+        const x = clientWidth && el.scrollWidth - clientWidth > slack
+        const y = clientHeight && el.scrollHeight - clientHeight > slack
+        if (x || y) {
+            // inside the border and the scrollbars; the box can be scaled
+            const box = el.getBoundingClientRect()
+            const scale = box.width / el.offsetWidth || 1
+            const left = box.left + el.clientLeft * scale
+            const top = box.top + el.clientTop * scale
+            const inner = {
+                left: x ? left : -Infinity,
+                top: y ? top : -Infinity,
+                right: x ? left + clientWidth * scale : Infinity,
+                bottom: y ? top + clientHeight * scale : Infinity,
+            }
+            clip = clip ? intersect(clip, inner) : inner
+        }
     }
     clips.set(el, clip)
     return clip
@@ -141,7 +153,8 @@ const onLine = (rects, writingMode, at) => {
         const { whole } = rect
         if (!whole) return [rect]
         const place = whole[start] + whole[size] * at
-        return place < rect[start] || place > rect[end] ? []
+        // a pixel of leeway, as client sizes are rounded
+        return place < rect[start] - 1 || place > rect[end] + 1 ? []
             : [{ ...rect, [start]: whole[start], [end]: whole[end], [size]: whole[size] }]
     })
 }
