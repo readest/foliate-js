@@ -56,6 +56,27 @@ const parseContentDocument = (parser, str, mediaType) => {
     return { doc: parser.parseFromString(str, MIME.HTML), mediaType: MIME.HTML }
 }
 
+// An SVG can be a chapter of its own, but the paginator lays out HTML: in a
+// reflowable book it loads as a page holding only the SVG. The page's href has
+// this suffix, as the book can also show the SVG as an image.
+const SVG_PAGE = '#page'
+const wrapSVG = str => {
+    const doc = new DOMParser().parseFromString(str, MIME.SVG)
+    const svg = doc.documentElement
+    // one without a `viewBox` would be cut off, not scaled, on a smaller page
+    const [width, height] = ['width', 'height'].map(name =>
+        svg.getAttribute(name)?.match(/^\s*([\d.]+)(?:px)?\s*$/)?.[1])
+    if (width && height && !svg.hasAttribute('viewBox'))
+        svg.setAttribute('viewBox', `0 0 ${width} ${height}`)
+    const [html, head, body] = ['html', 'head', 'body']
+        .map(name => doc.createElementNS(NS.XHTML, name))
+    doc.doctype?.remove()
+    svg.replaceWith(html)
+    html.append(head, body)
+    body.append(svg)
+    return new XMLSerializer().serializeToString(doc)
+}
+
 // https://www.w3.org/TR/epub-33/#sec-reserved-prefixes
 const PREFIX = {
     a11y: 'http://www.idpf.org/epub/vocab/package/a11y/#',
@@ -979,7 +1000,7 @@ class Loader {
         let newData = data, newType = type
         if (!restored) {
             const detail = { data, type }
-            Object.defineProperty(detail, 'name', { value: href }) // readonly
+            Object.defineProperty(detail, 'name', { value: href.replace(SVG_PAGE, '') }) // readonly
             const event = new CustomEvent('data', { detail })
             this.eventTarget.dispatchEvent(event)
             newData = await event.detail.data
@@ -1403,7 +1424,7 @@ ${doc.querySelector('parsererror').innerText}`)
         }
 
         this.#loader = new Loader({
-            loadText: this.loadText,
+            loadText: href => this.#loadContentText(href),
             loadBlob: uri => Promise.resolve(this.loadBlob(uri))
                 .then(this.#encryption.getDecoder(uri)),
             resources: this.resources,
@@ -1417,18 +1438,23 @@ ${doc.querySelector('parsererror').innerText}`)
                 console.warn(`Could not find item with ID "${idref}" in manifest`)
                 return null
             }
+            const isSVG = item.mediaType === MIME.SVG
+            const page = { ...item, href: item.href + SVG_PAGE, mediaType: MIME.XHTML }
+            const getContentItem = () =>
+                isSVG && this.rendition.layout !== 'pre-paginated' ? page : item
             return {
                 id: item.href,
-                load: () => this.#loader.loadItem(item),
-                unload: () => this.#loader.unloadItem(item),
+                load: () => this.#loader.loadItem(getContentItem()),
+                unload: () => this.#loader.unloadItem(getContentItem()),
                 loadText: () => this.#loader.loadText(item.href),
-                loadContent: () => this.#loader.loadItemXHTMLContent(item),
+                // an SVG isn't text to split, nor always valid as HTML source
+                loadContent: isSVG ? undefined : () => this.#loader.loadItemXHTMLContent(item),
                 // Load a resource a script references after the section was
                 // rendered (a <video src> built on click); `loadReplaced` only
                 // saw what was in the markup. The section is its parent, so it
                 // is released together with the section.
-                loadHref: href => this.#loader.loadHref(href, item.href),
-                createDocument: () => this.loadDocument(item),
+                loadHref: href => this.#loader.loadHref(href, getContentItem().href),
+                createDocument: () => this.loadDocument(getContentItem()),
                 size: this.getSize(item.href),
                 cfi: this.resources.cfis[index],
                 linear,
@@ -1522,9 +1548,13 @@ ${doc.querySelector('parsererror').innerText}`)
         return { version: SNAPSHOT_VERSION, encrypted: !!$encryption, resources,
             toc, pageList, landmarks, metadata, rendition, media, displayOptions }
     }
+    async #loadContentText(href) {
+        const str = await this.loadText(href.replace(SVG_PAGE, ''))
+        return str && href.endsWith(SVG_PAGE) ? wrapSVG(str) : str
+    }
     async loadDocument(item) {
         // a spine item missing from the archive loads as an empty document
-        const str = await this.loadText(item.href) ?? ''
+        const str = await this.#loadContentText(item.href) ?? ''
         return parseContentDocument(this.parser, str, item.mediaType).doc
     }
     getMediaOverlay() {
