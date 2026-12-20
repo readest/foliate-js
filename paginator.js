@@ -5460,10 +5460,12 @@ export class Paginator extends HTMLElement {
         // The strip is ready to scroll. Report the reader's position even
         // while the next chapter loads. Paginated layout still has to settle.
         if (this.scrolled) {
-            // Prepending the previous chapter can have shifted the strip
-            // since the navigation reported this same spot.
-            this.#anchoredAt = this.containerPosition
             this.#stabilizing = false
+            // The reader can have scrolled on while the previous chapter
+            // loaded. If not, prepending it can have shifted the strip since
+            // the navigation reported this same spot.
+            if (options.moved?.()) this.#afterScroll('scroll')
+            else this.#anchoredAt = this.containerPosition
         }
         this.#fillPromise = this.#fillVisibleArea(options)
         this.#fillPromise.then(() => {
@@ -5698,10 +5700,10 @@ export class Paginator extends HTMLElement {
     // #preloadPrev).
     // When reanchor is false (background pre-loading), skip re-scrolling
     // to avoid fighting with the user's current scroll position.
-    async #fillVisibleArea({ reanchor = true } = {}) {
+    // `moved`: whether the reader has scrolled on since the jump landed.
+    async #fillVisibleArea({ reanchor = true, moved } = {}) {
         if (this.noPreload || this.noContinuousScroll) return
         const count = this.#goToCount
-        const start = this.scrolled && reanchor ? this.containerPosition : null
         // A fill or preload still running loads the sections before the page
         // it began at: fill this jump's place after it
         while (this.#filling) await yieldToFrame()
@@ -5752,7 +5754,7 @@ export class Paginator extends HTMLElement {
             await this.#preloadPrev(count)
             // Loading more of the strip can let a jump reach a paragraph
             // that was clamped at the end. Only finish it if still there.
-            if (start != null && Math.abs(this.containerPosition - start) >= 1) return
+            if (this.scrolled && moved?.()) return
             // Nothing to correct if no section loaded and the page the anchor
             // relocate measured is still on screen, with nothing reflowed.
             if (reanchor && (loaded || !this.#anchoredHere())) {
@@ -5913,10 +5915,15 @@ export class Paginator extends HTMLElement {
             if (!this.scrolled) await loadPrev()
             if (count !== this.#goToCount) return
             await this.#scrollToAnchor(resolvedAnchor, select ? 'selection' : 'navigation', false, focus)
+            // Measured within the section: one going in before it shifts the
+            // strip, not the reader.
+            const place = () => this.#renderedStart - this.#getViewOffset(index)
+            const landed = place()
+            const moved = () => Math.abs(place() - landed) >= 1
             if (this.scrolled) await loadPrev()
             if (blank) this.#container.style.opacity = '1'
             if (hasFocus && this.#bookMayTakeFocus()) this.focusView()
-            this.#fillAfterJump(count)
+            this.#fillAfterJump(count, { moved })
         } else {
             // When direction changes, clear ALL views — no reuse possible
             // across writing-mode boundaries. When direction is unknown
