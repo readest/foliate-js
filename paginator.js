@@ -2493,12 +2493,13 @@ export class Paginator extends HTMLElement {
         this.#observer.observe(this.#container)
         const scrolledScrollRelocate = () => {
             if (this.#stabilizing) return
-            const anchoredAt = this.#anchoredAt
-            this.#anchoredAt = null
             // Navigation or reflow may leave the offset unchanged, or its
             // scroll event may coalesce with a reader's scroll. Ignore only
-            // the event that still ends at the position we already reported.
-            if (anchoredAt != null && Math.abs(this.containerPosition - anchoredAt) < 1) return
+            // events that still end at the position we already reported: a run
+            // of them lands here more than once.
+            if (this.#anchoredAt != null
+                && Math.abs(this.containerPosition - this.#anchoredAt) < 1) return
+            this.#anchoredAt = null
             this.#afterScroll('scroll')
         }
         // Start time of the current unbroken run of scroll events, for the
