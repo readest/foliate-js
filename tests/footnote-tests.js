@@ -60,16 +60,9 @@ const run = async ({ reference, backlink, accepts }) => {
 await run({ reference: '<a id="ref"></a><!-- Return marker --> <a href="#note">1</a>', backlink: '#ref', accepts: true })
 await run({ reference: '<a id="ref"></a>Unrelated text <a href="#note">1</a>', backlink: '#ref', accepts: false })
 
-// A note whose own <p class="note"> holds the marker, with the rest of a long
-// note set as plain sibling paragraphs (readest/readest#9052). Taking the
-// `.note` element as a wrapper selected only the first paragraph.
-const runNoteClass = async () => {
-    const html = `<!doctype html>
-        <p>Chapter text <sup><a href="#fn_186">186</a></sup></p>
-        <p id="fn_186" class="note"><sup><a href="#ft_186">186</a></sup> First paragraph of the note.</p>
-        <p class="ind">Second paragraph of the note.</p>
-        <p class="ind">Third paragraph of the note.</p>
-        <p id="fn_187" class="note"><sup><a href="#ft_187">187</a></sup> The next note.</p>`
+// Notes set as `.note` elements: which text the popup takes for the note
+const runNote = async ({ name, body, target, check = false, expected }) => {
+    const html = `<!doctype html>${body}`
     const source = parser.parseFromString(html, 'text/html')
     const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }))
     const section = {
@@ -96,18 +89,15 @@ const runNoteClass = async () => {
     })
     const event = new CustomEvent('link', {
         cancelable: true,
-        detail: { a: source.querySelector('sup a[href="#fn_186"]'), href: 'chapter.html#fn_186' },
+        detail: { a: source.querySelector(`a[href="#${target}"]`), href: `chapter.html#${target}`, check },
     })
     try {
         const result = await handler.handle(book, event).then(() => null, error => error)
-        console.assert(!result, `The note should open: ${result?.message}`)
-        console.assert(popup, 'The popup view should be created')
-        const text = popup?.renderer.getContents()[0]?.doc.body.textContent
+        console.assert(!result, `${name}: the note should open: ${result?.message}`)
+        // the text the popup shows, not text it holds hidden
+        const text = popup?.renderer.getContents()[0]?.doc.body.innerText
             ?.replace(/\s+/g, ' ').trim()
-        console.assert(
-            text === '186 First paragraph of the note. Second paragraph of the note. Third paragraph of the note.',
-            'The paragraphs following the note paragraph belong to the popup')
-        console.assert(!text?.includes('The next note.'), 'The next note must not be taken')
+        console.assert(text === expected, `${name}: expected "${expected}", got "${text}"`)
     } finally {
         await navigation?.catch(() => {})
         popup?.close()
@@ -116,4 +106,74 @@ const runNoteClass = async () => {
     }
 }
 
-await runNoteClass()
+// A long note set as its `<p class="note">` and plain paragraphs after it
+// (readest/readest#9052) takes those paragraphs, up to the next note
+await runNote({
+    name: 'note continued by plain paragraphs',
+    body: `<p>Chapter text <sup><a href="#fn_186">186</a></sup></p>
+        <p id="fn_186" class="note"><sup><a href="#ft_186">186</a></sup> First paragraph.</p>
+        <p class="ind">Second paragraph.</p>
+        <p class="ind">Third paragraph.</p>
+        <p id="fn_187" class="note"><sup><a href="#ft_187">187</a></sup> The next note.</p>`,
+    target: 'fn_186',
+    expected: '186 First paragraph. Second paragraph. Third paragraph.',
+})
+// Text after a note that doesn't run on to another note is not the note's
+await runNote({
+    name: 'note followed by chapter text',
+    body: `<p id="ft_1">Chapter text <sup><a href="#fn_1">1</a></sup></p>
+        <p id="fn_1" class="note"><a href="#ft_1">1</a> The note.</p>
+        <p>The chapter goes on.</p>
+        <h2>Next part</h2>
+        <p>More chapter text.</p>`,
+    target: 'fn_1',
+    expected: '1 The note.',
+})
+await runNote({
+    name: 'last note followed by chapter text',
+    body: `<p>Chapter text <sup><a href="#n2">2</a></sup></p>
+        <p id="n1" class="note"><a href="#r1">1</a> Note one.</p>
+        <p id="n2" class="note"><a href="#r2">2</a> Note two.</p>
+        <p>The chapter goes on.</p>`,
+    target: 'n2',
+    expected: '2 Note two.',
+})
+await runNote({
+    name: 'notes split by a heading',
+    body: `<p>Chapter text <sup><a href="#c1n12">12</a></sup></p>
+        <p id="c1n12" class="note"><a href="#r12">12</a> Last note of chapter 1.</p>
+        <h2>Notes to chapter 2</h2>
+        <p id="c2n1" class="note"><a href="#r1">1</a> First note of chapter 2.</p>`,
+    target: 'c1n12',
+    expected: '12 Last note of chapter 1.',
+})
+// A `.note` block that is the target is the whole note
+await runNote({
+    name: 'note block as the target',
+    body: `<p>Chapter text <sup><a href="#note-a">*</a></sup></p>
+        <div class="note" id="note-a"><p><a href="#x">*</a> Note paragraph one.</p><p>Note paragraph two.</p></div>
+        <p>The chapter goes on.</p>`,
+    target: 'note-a',
+    expected: '* Note paragraph one. Note paragraph two.',
+})
+// A note hidden in the text is shown, even with paragraphs after it
+await runNote({
+    name: 'note hidden in the text',
+    body: `<style>.note, .note-more { display: none }</style>
+        <p>Chapter text <sup><a href="#n1">1</a></sup></p>
+        <p id="n1" class="note"><a href="#r1">1</a> The note.</p>
+        <p class="note-more">More of the note.</p>
+        <p id="n2" class="note"><a href="#r2">2</a> Another note.</p>`,
+    target: 'n1',
+    expected: '1 The note.',
+})
+// The `.note` class confirms a reference the caller only guessed at
+await runNote({
+    name: 'guessed reference to a note',
+    body: `<p>Chapter text <a href="#n5">[5]</a></p>
+        <p class="note" id="n5">5. Some note text.</p>
+        <p class="note" id="n6">6. Another note.</p>`,
+    target: 'n5',
+    check: true,
+    expected: '5. Some note text.',
+})

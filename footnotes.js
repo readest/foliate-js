@@ -87,6 +87,18 @@ export const getFootnoteRange = (doc, el) => {
     return range
 }
 
+// A long note can be its `<p class="note">` and plain paragraphs after it
+// (readest/readest#9052). They are the note's only when they run on to the
+// next note: return that note, or null to keep the paragraph alone. A note
+// hidden in the text stays alone, to be shown inside a reset copy of it
+const getNoteContinuationEnd = el => {
+    if (el.hidden || el.ownerDocument.defaultView.getComputedStyle(el).display === 'none') return null
+    let next = el.nextElementSibling
+    while (next?.matches('p:not(.note)') && !isNextFootnote(next, el))
+        next = next.nextElementSibling
+    return next !== el.nextElementSibling && next?.matches('.note') ? next : null
+}
+
 const getReferencedType = el => {
     const types = getTypes(el)
     const roles = getRoles(el)
@@ -266,7 +278,6 @@ export class FootnoteHandler extends EventTarget {
                     const hidden = el?.matches?.('aside') && type === 'footnote'
                     let extract = null
                     if (el) {
-                        const note = el.closest?.('.note')
                         let range
                         if (el.startContainer) {
                             range = el
@@ -286,14 +297,13 @@ export class FootnoteHandler extends EventTarget {
                         } else if (el.closest('li')) {
                             range = doc.createRange()
                             range.selectNodeContents(el.closest('li'))
-                        } else if (note && note !== el) {
-                            // A target inside a `.note` wrapper takes the whole
-                            // wrapper. A note whose own `<p class="note">` is
-                            // the target is a paragraph in a series: its
-                            // continuation paragraphs are siblings, so let
-                            // the note-range branches below collect them.
+                        } else if (el.closest('.note')) {
                             range = doc.createRange()
-                            range.selectNodeContents(note)
+                            const end = el.matches('p.note') && getNoteContinuationEnd(el)
+                            if (end) {
+                                range.setStartBefore(el)
+                                range.setEndBefore(end)
+                            } else range.selectNodeContents(el.closest('.note'))
                         } else if (check && el.children.length > 3) {
                             if (!hasLocalBacklink(el, reference, book.sections[index], href)
                                 && !isNumberedInlineNote(el, reference)) {
