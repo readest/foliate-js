@@ -5916,6 +5916,9 @@ export class Paginator extends HTMLElement {
             if (!this.scrolled) await loadPrev()
             if (count !== this.#goToCount) return
             await this.#scrollToAnchor(resolvedAnchor, select ? 'selection' : 'navigation', false, focus)
+            // The sync above ran before the strip moved, and a navigation's
+            // relocate leaves the next one to the debounced scroll listener.
+            this.#syncA11y()
             // Measured within the section: one going in before it shifts the
             // strip, not the reader.
             const place = () => this.#renderedStart - this.#getViewOffset(index)
