@@ -112,14 +112,38 @@ const intersect = (a, b) => ({
 export const getClip = (el, clips) => {
     if (!el?.parentElement || el === el.ownerDocument.body) return null
     if (clips.has(el)) return clips.get(el)
+    const style = getComputedStyle(el)
     let clip = getClip(el.parentElement, clips)
-    if (/auto|scroll/.test(getComputedStyle(el).overflow)
+    // a box does not cut off what is positioned from an element outside it
+    if (clip && /absolute|fixed/.test(style.position)) clip = getClip(el.offsetParent, clips)
+    if (/auto|scroll/.test(style.overflow)
         && (el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight)) {
+        // inside the border and the scrollbars; the box can be scaled
         const box = el.getBoundingClientRect()
-        clip = clip ? intersect(clip, box) : box
+        const scale = box.width / el.offsetWidth || 1
+        const left = box.left + el.clientLeft * scale
+        const top = box.top + el.clientTop * scale
+        const inner = { left, top,
+            right: left + el.clientWidth * scale, bottom: top + el.clientHeight * scale }
+        clip = clip ? intersect(clip, inner) : inner
     }
     clips.set(el, clip)
     return clip
+}
+
+// For marks drawn at a place across the line, `at` from its start (0) to its
+// end (1): the rects with the edges the line has itself, which the box it
+// scrolls in may have cut, without the lines where that place is out of view.
+const onLine = (rects, writingMode, at) => {
+    const [start, end, size] = writingMode === 'vertical-rl' || writingMode === 'vertical-lr'
+        ? ['left', 'right', 'width'] : ['top', 'bottom', 'height']
+    return rects.flatMap(rect => {
+        const { whole } = rect
+        if (!whole) return [rect]
+        const place = whole[start] + whole[size] * at
+        return place < rect[start] || place > rect[end] ? []
+            : [{ ...rect, [start]: whole[start], [end]: whole[end], [size]: whole[size] }]
+    })
 }
 
 export class Overlayer {
@@ -262,7 +286,15 @@ export class Overlayer {
         return splitRanges.length === 0 ? [range] : splitRanges
     }
     #getRects(range) {
-        const zoom = this.#zoom
+        const docZoom = this.#zoom
+        const scaled = ({ left, top, right, bottom }, zoom = docZoom) => ({
+            left: left * zoom,
+            top: top * zoom,
+            right: right * zoom,
+            bottom: bottom * zoom,
+            width: (right - left) * zoom,
+            height: (bottom - top) * zoom,
+        })
         const root = this.#doc.documentElement.getBoundingClientRect()
         const rects = []
         const clips = new Map()
@@ -270,8 +302,9 @@ export class Overlayer {
             const { startContainer } = subRange
             if (isHidden(startContainer.childNodes[subRange.startOffset]
                 ?? startContainer)) continue
-            const clip = getClip(startContainer.nodeType === Node.TEXT_NODE
-                ? startContainer.parentElement : startContainer, clips)
+            const clip = getClip(startContainer.nodeType === Node.ELEMENT_NODE
+                ? startContainer : startContainer.parentElement, clips)
+            const frame = clip && scaled(clip)
             // A PDF text layer (pdf.js) sets each run of text in a transparent
             // span as tall as the PDF's glyphs, in whatever font the system
             // gives its generic family. A text rect is as tall as that font's
@@ -288,23 +321,19 @@ export class Overlayer {
             const { floated, letter } = box || startContainer.nodeType !== Node.TEXT_NODE
                 ? {} : floatOf(startContainer, subRange.startOffset)
             for (const [i, textRect] of Array.from(subRange.getClientRects()).entries()) {
-                let rect = box ? intersect(textRect, box) : textRect
-                if (clip) {
-                    rect = intersect(rect, clip)
-                    if (rect.left >= rect.right || rect.top >= rect.bottom) continue
-                }
-                const scaled = {
-                    left: rect.left * zoom,
-                    top: rect.top * zoom,
-                    right: rect.right * zoom,
-                    bottom: rect.bottom * zoom,
-                    width: (rect.right - rect.left) * zoom,
-                    height: (rect.bottom - rect.top) * zoom,
-                }
+                const whole = scaled(box ? intersect(textRect, box) : textRect)
                 const tag = floated ?? (i === 0 ? letter : undefined)
-                if (tag) scaled.float = tag
-                scaled.page = pageOf(root, scaled)
-                rects.push(scaled)
+                if (tag) whole.float = tag
+                const rect = frame ? intersect(whole, frame) : whole
+                whole.page = pageOf(root, rect)
+                if (!frame) {
+                    rects.push(whole)
+                    continue
+                }
+                if (rect.left >= rect.right || rect.top >= rect.bottom) continue
+                // Marks pad and merge rects, but never paint past the `page`.
+                whole.page = whole.page ? intersect(whole.page, frame) : frame
+                rects.push({ ...whole, ...scaled(rect, 1), whole })
             }
         }
         return rects
@@ -356,6 +385,7 @@ export class Overlayer {
     }
     static underline(rects, options = {}) {
         const { color = 'red', width: strokeWidth = 2, padding = 0, writingMode } = options
+        rects = onLine(rects, writingMode, 1)
         const g = createSVGElement('g')
         g.setAttribute('fill', color)
         if (writingMode === 'vertical-rl' || writingMode === 'vertical-lr')
@@ -379,6 +409,7 @@ export class Overlayer {
     }
     static strikethrough(rects, options = {}) {
         const { color = 'red', width: strokeWidth = 2, writingMode } = options
+        rects = onLine(rects, writingMode, .5)
         const g = createSVGElement('g')
         g.setAttribute('fill', color)
         if (writingMode === 'vertical-rl' || writingMode === 'vertical-lr')
@@ -405,6 +436,7 @@ export class Overlayer {
     // starting and ending on the centre line, so the pieces of a line meet.
     static squiggly(rects, options = {}) {
         const { color = 'red', width: strokeWidth = 2, padding = 0, writingMode } = options
+        rects = onLine(rects, writingMode, 1)
         const g = createSVGElement('g')
         g.setAttribute('fill', 'none')
         g.setAttribute('stroke', color)
@@ -437,6 +469,7 @@ export class Overlayer {
     static dashedUnderline(rects, options = {}) {
         const { color = 'red', width: strokeWidth = 1, padding = 0, writingMode,
             opacity = 1, dash = [strokeWidth * 2, strokeWidth * 2] } = options
+        rects = onLine(rects, writingMode, 1)
         const g = createSVGElement('g')
         g.style.stroke = color
         g.setAttribute('stroke-opacity', opacity)
@@ -470,7 +503,7 @@ export class Overlayer {
         g.style.opacity = 'var(--overlayer-highlight-opacity, .3)'
         g.style.mixBlendMode = 'var(--overlayer-highlight-blend-mode, normal)'
 
-        const lines = mergeLineRects(rects, vertical)
+        const lines = mergeLineRects(rects.map(rect => rect.whole ?? rect), vertical)
         for (const [index, { left, top, height, width, page }] of lines.entries()) {
             const isFirst = index === 0
             const isLast = index === lines.length - 1
