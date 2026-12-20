@@ -5232,13 +5232,14 @@ export class Paginator extends HTMLElement {
         }
         this.#relocatedAt = this.#anchorRelocatedAt = null
         // In multi-view, detect which section is primary
-        if (this.#views.size > 1 && reason !== 'anchor' && reason !== 'navigation') {
-            this.#detectPrimaryView()
+        if (this.#views.size > 1) {
+            if (reason !== 'anchor' && reason !== 'navigation') this.#detectPrimaryView()
             // Scrolling can bring a previously off-screen view into the
             // viewport (e.g. the next section's first column joining the
             // current section's last column in a dual-page spread) without
             // changing which view is primary. Re-sync a11y attributes so
-            // a newly visible view stops being aria-hidden.
+            // a newly visible view stops being aria-hidden. A jump needs it
+            // too: it picks the primary view before the strip moves there.
             this.#syncA11y()
         }
         this.#startPreloadPrev()
@@ -5916,9 +5917,6 @@ export class Paginator extends HTMLElement {
             if (!this.scrolled) await loadPrev()
             if (count !== this.#goToCount) return
             await this.#scrollToAnchor(resolvedAnchor, select ? 'selection' : 'navigation', false, focus)
-            // The sync above ran before the strip moved, and a navigation's
-            // relocate leaves the next one to the debounced scroll listener.
-            this.#syncA11y()
             // Measured within the section: one going in before it shifts the
             // strip, not the reader.
             const place = () => this.#renderedStart - this.#getViewOffset(index)
