@@ -118,6 +118,37 @@ await runNote({
     target: 'fn_186',
     expected: '186 First paragraph. Second paragraph. Third paragraph.',
 })
+// A link, a page anchor or a leading number doesn't end the note
+await runNote({
+    name: 'note continued by a paragraph with a cross-reference',
+    body: `<p>Chapter text <sup><a href="#fn_116">116</a></sup></p>
+        <p id="fn_116" class="note"><sup><a href="#ft_116">116</a></sup> First paragraph.</p>
+        <p class="ind">Compare <a href="chapter6.html#chap6">Chapter 6</a>.</p>
+        <p class="ind"><a id="page231"></a>In 1917 the note ends.</p>
+        <p id="fn_117" class="note"><sup><a href="#ft_117">117</a></sup> The next note.</p>`,
+    target: 'fn_116',
+    expected: '116 First paragraph. Compare Chapter 6. In 1917 the note ends.',
+})
+await runNote({
+    name: 'anchor inside a note continued by plain paragraphs',
+    body: `<p>Chapter text <a role="doc-noteref" href="#fn1">1</a></p>
+        <p class="note"><a id="fn1"></a>1. First paragraph.</p>
+        <p>Second paragraph.</p>
+        <p class="note"><a id="fn2"></a>2. The next note.</p>`,
+    target: 'fn1',
+    expected: '1. First paragraph. Second paragraph.',
+})
+// Chapter text between two notes cites the second one
+await runNote({
+    name: 'notes set between the paragraphs that cite them',
+    body: `<p>Chapter text <sup><a href="#n1">1</a></sup></p>
+        <p id="n1" class="note"><a href="#r1">1</a> Note one.</p>
+        <p>The chapter goes on.</p>
+        <p>More chapter text <sup><a id="r2" href="#n2">2</a></sup></p>
+        <p id="n2" class="note"><a href="#r2">2</a> Note two.</p>`,
+    target: 'n1',
+    expected: '1 Note one.',
+})
 // Text after a note that doesn't run on to another note is not the note's
 await runNote({
     name: 'note followed by chapter text',
