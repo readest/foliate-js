@@ -2685,9 +2685,12 @@ export class Paginator extends HTMLElement {
                 // browser's scroll first and make it look settled.
                 const measuredAt = this.#visibleRangeAt
                 if (measuredAt == null) return
+                const gen = this.#scrollGen
                 // WebKit scrolls for focus from a zero-delay timer, which can
                 // run after the next frame: check that frame and the one after.
                 const check = last => {
+                    // A page turn since focus moved the container itself.
+                    if (gen !== this.#scrollGen) return
                     if (Math.abs(this.#focusPosition - measuredAt) >= 1)
                         this.#scrollToAnchor(e.target)
                     else if (!last) requestAnimationFrame(() => check(true))
@@ -4992,10 +4995,8 @@ export class Paginator extends HTMLElement {
         let node = anchor?.focus ? anchor : anchor?.startContainer
         if (!node) {
             const view = this.#primaryView
-            const offset = this.#getViewOffset(this.#primaryIndex)
-            node = view?.document && getVisibleRange(view.document,
-                this.#renderedStart - offset, this.#renderedEnd - offset,
-                this.#getRectMapper(view))?.startContainer
+            node = view?.document && this.#getVisibleRangeIn(view,
+                this.#getViewOffset(this.#primaryIndex))?.startContainer
         }
         if (node?.nodeType === Node.TEXT_NODE) node = node.parentElement
         if (!node?.focus) return
@@ -5022,6 +5023,21 @@ export class Paginator extends HTMLElement {
     // getBoundingClientRect() accumulates ~0.0001px errors.
     #getPagesBeforeView(index) {
         return Math.floor(this.#getViewOffset(index) / this.size + 0.01)
+    }
+    // What is on screen of a view that starts `offset` into the container
+    #getVisibleRangeIn(view, offset) {
+        const start = this.#renderedStart - offset
+        const end = this.#renderedEnd - offset
+        const mapRect = this.#getRectMapper(view)
+        // Scrolled, the mapper counts text within the top margin as scrolled
+        // past. Nothing is when the section starts on screen: take it from its
+        // first line, or the place saved is a line or more further on, and
+        // reopening there cuts the first line off (readest#9125). Nodes with
+        // no box keep their empty rect, which getVisibleRange skips.
+        if (this.scrolled && start < 1)
+            return getVisibleRange(view.document, -Infinity, end, rect =>
+                rect.left || rect.top || rect.width || rect.height ? mapRect(rect) : rect)
+        return getVisibleRange(view.document, start, end, mapRect)
     }
     #getVisibleRange() {
         const targetView = this.#primaryView
@@ -5053,9 +5069,7 @@ export class Paginator extends HTMLElement {
                     loading ??= index
                     continue
                 }
-                const range = getVisibleRange(v.document,
-                    this.#renderedStart - off, this.#renderedEnd - off,
-                    this.#getRectMapper(v))
+                const range = this.#getVisibleRangeIn(v, off)
                 if (!range) continue
                 const coversCenter = center >= off && center < off + vSize
                 // A section with no accepted node in view (an image-only cover
@@ -5076,10 +5090,7 @@ export class Paginator extends HTMLElement {
             return fallback ?? (loading != null ? { index: loading } : collapsed)
         }
         if (!targetView.rendered) return { index: this.#primaryIndex }
-        const range = getVisibleRange(targetView.document,
-            this.#renderedStart - viewOffset,
-            this.#renderedEnd - viewOffset,
-            this.#getRectMapper(targetView))
+        const range = this.#getVisibleRangeIn(targetView, viewOffset)
         return range ? { range, index: this.#primaryIndex } : undefined
     }
     // The anchor as a place that holds whichever section is the primary one: a
