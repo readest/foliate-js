@@ -149,6 +149,30 @@ await runNote({
     target: 'n1',
     expected: '1 Note one.',
 })
+for (const [name, href, note] of [
+    ['by an encoded id', '#%E6%B3%A82', '<p id="注2" class="note">2 Note two.</p>'],
+    ['by a named anchor', '#n2', '<p class="note"><a name="n2"></a>2 Note two.</p>'],
+    // a Kindle book's link doesn't say what it points to
+    ['by a Kindle position', 'kindle:pos:fid:0001:off:000000012A', '<p id="n2" class="note">2 Note two.</p>'],
+]) await runNote({
+    name: `notes set between the paragraphs that cite them ${name}`,
+    body: `<p>Chapter text <sup><a href="#n1">1</a></sup></p>
+        <p id="n1" class="note">1 Note one.</p>
+        <p>The chapter goes on <a href="${href}">2</a></p>
+        ${note}`,
+    target: 'n1',
+    expected: '1 Note one.',
+})
+// A `.note` that isn't a footnote doesn't mark the end of one
+await runNote({
+    name: 'note followed by chapter text and a remark',
+    body: `<p>Chapter text <sup><a href="#n1">1</a></sup></p>
+        <p id="n1" class="note">1 Note one.</p>
+        <p>The chapter goes on.</p>
+        <p class="note">Prices are in 1990 dollars.</p>`,
+    target: 'n1',
+    expected: '1 Note one.',
+})
 // Text after a note that doesn't run on to another note is not the note's
 await runNote({
     name: 'note followed by chapter text',

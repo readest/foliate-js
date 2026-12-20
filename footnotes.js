@@ -87,6 +87,23 @@ export const getFootnoteRange = (doc, el) => {
     return range
 }
 
+const decodeFragment = fragment => {
+    try {
+        return decodeURIComponent(fragment)
+    } catch {
+        return fragment
+    }
+}
+
+const citesNote = (a, note) => {
+    const href = a.getAttribute('href')
+    // a Kindle book's link doesn't say what it points to: it may be the note
+    if (/^(?:kindle|filepos):/i.test(href)) return true
+    const id = decodeFragment(href.split('#')[1] ?? '')
+    return !!id && [note, ...note.querySelectorAll('[id], [name]')]
+        .some(el => el.id === id || el.getAttribute('name') === id)
+}
+
 // A long note can be its `<p class="note">` and plain paragraphs after it
 // (readest/readest#9052). They are the note's only when they run on to the
 // next note and don't cite it, as chapter text with notes set between its
@@ -94,14 +111,13 @@ export const getFootnoteRange = (doc, el) => {
 // note hidden in the text stays alone, to be shown inside a reset copy of it
 const getNoteContinuationEnd = el => {
     if (el.hidden || el.ownerDocument.defaultView.getComputedStyle(el).display === 'none') return null
-    const cited = new Set()
+    const links = []
     let next = el.nextElementSibling
     for (; next?.matches('p:not(.note)'); next = next.nextElementSibling)
-        for (const a of next.querySelectorAll('a[href]'))
-            cited.add(a.getAttribute('href').split('#')[1])
-    if (next === el.nextElementSibling || !next?.matches('.note')) return null
-    return [next, ...next.querySelectorAll('[id]')]
-        .some(({ id }) => id && cited.has(id)) ? null : next
+        links.push(...next.querySelectorAll('a[href]'))
+    if (next === el.nextElementSibling || !next?.matches('.note') || !isNextFootnote(next, el))
+        return null
+    return links.some(a => citesNote(a, next)) ? null : next
 }
 
 const getReferencedType = el => {
