@@ -524,6 +524,11 @@ export class View extends HTMLElement {
         // seldom resizes a paginated page, which is what redraws otherwise.
         // `toggle` does not bubble.
         doc.addEventListener('toggle', () => overlayer.redraw(), { capture: true, signal })
+        // A box that scrolls in the page, like the frame of a wide table, takes
+        // its text out from under the marks. `scroll` does not bubble.
+        doc.addEventListener('scroll', ({ target }) => {
+            if (target !== doc) overlayer.redraw(target)
+        }, { capture: true, passive: true, signal })
 
         const list = this.#searchResults.get(index)
         if (list) for (const item of list) this.addAnnotation(item)
