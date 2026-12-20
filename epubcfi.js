@@ -257,7 +257,7 @@ const indexChildNodes = (node, filter) => {
 // parent (and a single-file book thousands in <body>, after the reader's
 // cfi-inert skip link), and where each DOM call is a native one (Readest Lite)
 // walking them twice per conversion took ~0.13 s on a Kindle. `cache` keeps
-// them for the other end of a range.
+// them for other ranges until the chapter changes.
 const ownElements = (node, filter, cache) => {
     if (filter || !isElementNode(node)) return null
     if (cache?.has(node)) return cache.get(node)
@@ -416,8 +416,31 @@ const startInsideChild = (node, offset) => {
     return [next, 0]
 }
 
+// Reopening a chapter resolves its highlights against the same ancestors.
+// A translation or a page spacer can change the indices before the observer
+// callback runs, so also check for pending records at the start of each range.
+const chapterCaches = new WeakMap()
+const rangeCache = (root, filter) => {
+    if (filter || !root || typeof MutationObserver !== 'function'
+        || !MutationObserver.prototype.takeRecords) return new Map()
+    let entry = chapterCaches.get(root)
+    if (!entry) {
+        const observer = new MutationObserver(() => {
+            observer.disconnect()
+            chapterCaches.delete(root)
+        })
+        observer.observe(root, {
+            subtree: true, childList: true, attributeFilter: ['cfi-inert', 'cfi-skip'],
+        })
+        entry = { observer, cache: new WeakMap() }
+        chapterCaches.set(root, entry)
+    }
+    if (entry.observer.takeRecords().length) entry.cache = new WeakMap()
+    return entry.cache
+}
+
 export const fromRange = (range, filter) => {
-    const cache = new Map()
+    const cache = rangeCache(range.startContainer.getRootNode?.(), filter)
     const start = nodeToParts(...startInsideChild(range.startContainer, range.startOffset), filter, cache)
     if (range.collapsed) return toString([start])
     const end = nodeToParts(...endInsideChild(range.endContainer, range.endOffset), filter, cache)
@@ -430,7 +453,7 @@ export const toRange = (doc, parts, filter) => {
         const endParts = collapse(parts, true)
 
         const root = doc.documentElement
-        const cache = new Map()
+        const cache = rangeCache(doc, filter)
         const start = partsToNode(root, startParts[0], filter, cache)
         const end = partsToNode(root, endParts[0], filter, cache)
 
