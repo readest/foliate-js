@@ -649,7 +649,13 @@ const getVisibleRange = (doc, start, end, mapRect) => {
             if (p.right < start && q.left > start) return 0
             return q.left > start ? -1 : 1
         })
-    let startOffset = findStart(from)
+    // The scrolled-mode mapper shifts rects by the top margin, so at the very
+    // start (`start <= 0`) the first line maps left of the start boundary and
+    // bisecting for the first character past it skips the line. The saved
+    // anchor would then sit on the next line, and reopening on it scrolls the
+    // first line out of view (readest#9125). Start at the first visible
+    // node's beginning instead.
+    let startOffset = start <= 0 ? 0 : findStart(from)
     // A text node can pass the overlap test above with none of its characters
     // in view: with no gap between columns, a line of the previous page ends on
     // the page edge, or its hanging space runs past it. A range starting at its
