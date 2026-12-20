@@ -98,6 +98,30 @@ const isHidden = node => {
     return getComputedStyle(parent).display !== 'contents' || isHidden(parent)
 }
 
+const intersect = (a, b) => ({
+    left: Math.max(a.left, b.left),
+    top: Math.max(a.top, b.top),
+    right: Math.min(a.right, b.right),
+    bottom: Math.min(a.bottom, b.bottom),
+})
+
+// The part of the page where the content of `el` shows, or null for all of it:
+// a box that scrolls, like the frame of a wide table, cuts off the text outside
+// it, which keeps its rects. `clips` holds what was found for each element, as
+// a range can run over thousands of text nodes.
+export const getClip = (el, clips) => {
+    if (!el?.parentElement || el === el.ownerDocument.body) return null
+    if (clips.has(el)) return clips.get(el)
+    let clip = getClip(el.parentElement, clips)
+    if (/auto|scroll/.test(getComputedStyle(el).overflow)
+        && (el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight)) {
+        const box = el.getBoundingClientRect()
+        clip = clip ? intersect(clip, box) : box
+    }
+    clips.set(el, clip)
+    return clip
+}
+
 export class Overlayer {
     #svg = createSVGElement('svg')
     #map = new Map()
@@ -241,10 +265,13 @@ export class Overlayer {
         const zoom = this.#zoom
         const root = this.#doc.documentElement.getBoundingClientRect()
         const rects = []
+        const clips = new Map()
         for (const subRange of this.#splitRange(range)) {
             const { startContainer } = subRange
             if (isHidden(startContainer.childNodes[subRange.startOffset]
                 ?? startContainer)) continue
+            const clip = getClip(startContainer.nodeType === Node.TEXT_NODE
+                ? startContainer.parentElement : startContainer, clips)
             // A PDF text layer (pdf.js) sets each run of text in a transparent
             // span as tall as the PDF's glyphs, in whatever font the system
             // gives its generic family. A text rect is as tall as that font's
@@ -261,12 +288,11 @@ export class Overlayer {
             const { floated, letter } = box || startContainer.nodeType !== Node.TEXT_NODE
                 ? {} : floatOf(startContainer, subRange.startOffset)
             for (const [i, textRect] of Array.from(subRange.getClientRects()).entries()) {
-                const rect = box ? {
-                    left: Math.max(textRect.left, box.left),
-                    top: Math.max(textRect.top, box.top),
-                    right: Math.min(textRect.right, box.right),
-                    bottom: Math.min(textRect.bottom, box.bottom),
-                } : textRect
+                let rect = box ? intersect(textRect, box) : textRect
+                if (clip) {
+                    rect = intersect(rect, clip)
+                    if (rect.left >= rect.right || rect.top >= rect.bottom) continue
+                }
                 const scaled = {
                     left: rect.left * zoom,
                     top: rect.top * zoom,
@@ -296,13 +322,15 @@ export class Overlayer {
         this.#svg.removeChild(this.#map.get(key).element)
         this.#map.delete(key)
     }
-    redraw() {
+    // Draws all marks again, or only those that reach into `box`
+    redraw(box) {
         for (const obj of this.#map.values()) {
             const { range, draw, options, element } = obj
-            this.#svg.removeChild(element)
+            if (box && !range.intersectsNode(box)) continue
             const rects = this.#getRects(range)
             const el = draw(rects, options)
-            this.#svg.append(el)
+            // in its place, so that the marks stay stacked as they were
+            element.replaceWith(el)
             obj.element = el
             obj.rects = rects
         }
