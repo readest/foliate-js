@@ -1349,13 +1349,18 @@ export class EPUB {
     #loader
     #encryption
     constructor({ entries, loadText, loadBlob, getSize, sha1 }) {
-        this.entries = entries.reduce((map, entry) => {
-            map.set(entry.filename, entry)
-            return map
-        }, new Map())
-        this.loadText = loadText
-        this.loadBlob = loadBlob
-        this.getSize = getSize
+        this.entries = new Map(entries.map(entry => [entry.filename, entry]))
+        // A resolved href keeps `#` encoded (see `decodeURIPath`), while the
+        // entry has it raw in its name: find the entry by its href as well
+        for (const entry of entries) {
+            const href = entry.filename.replaceAll('#', '%23')
+            if (!this.entries.has(href)) this.entries.set(href, entry)
+        }
+        const byEntryName = f => (name, ...args) =>
+            f(this.entries.get(name)?.filename ?? name, ...args)
+        this.loadText = byEntryName(loadText)
+        this.loadBlob = byEntryName(loadBlob)
+        this.getSize = byEntryName(getSize)
         this.#encryption = new Encryption(deobfuscators(sha1))
     }
     // keep prepared resources for the next open, see `Loader.resourceCache`
