@@ -649,13 +649,7 @@ const getVisibleRange = (doc, start, end, mapRect) => {
             if (p.right < start && q.left > start) return 0
             return q.left > start ? -1 : 1
         })
-    // The scrolled-mode mapper shifts rects by the top margin, so at the very
-    // start (`start <= 0`) the first line maps left of the start boundary and
-    // bisecting for the first character past it skips the line. The saved
-    // anchor would then sit on the next line, and reopening on it scrolls the
-    // first line out of view (readest#9125). Start at the first visible
-    // node's beginning instead.
-    let startOffset = start <= 0 ? 0 : findStart(from)
+    let startOffset = findStart(from)
     // A text node can pass the overlap test above with none of its characters
     // in view: with no gap between columns, a line of the previous page ends on
     // the page edge, or its hanging space runs past it. A range starting at its
@@ -4998,10 +4992,8 @@ export class Paginator extends HTMLElement {
         let node = anchor?.focus ? anchor : anchor?.startContainer
         if (!node) {
             const view = this.#primaryView
-            const offset = this.#getViewOffset(this.#primaryIndex)
-            node = view?.document && getVisibleRange(view.document,
-                this.#renderedStart - offset, this.#renderedEnd - offset,
-                this.#getRectMapper(view))?.startContainer
+            node = view?.document && this.#getVisibleRangeIn(view,
+                this.#getViewOffset(this.#primaryIndex))?.startContainer
         }
         if (node?.nodeType === Node.TEXT_NODE) node = node.parentElement
         if (!node?.focus) return
@@ -5028,6 +5020,21 @@ export class Paginator extends HTMLElement {
     // getBoundingClientRect() accumulates ~0.0001px errors.
     #getPagesBeforeView(index) {
         return Math.floor(this.#getViewOffset(index) / this.size + 0.01)
+    }
+    // What is on screen of a view that starts `offset` into the container
+    #getVisibleRangeIn(view, offset) {
+        const start = this.#renderedStart - offset
+        const end = this.#renderedEnd - offset
+        const mapRect = this.#getRectMapper(view)
+        // Scrolled, the mapper counts text within the top margin as scrolled
+        // past. Nothing is when the section starts on screen: take it from its
+        // first line, or the place saved is a line or more further on, and
+        // reopening there cuts the first line off (readest#9125). Nodes with
+        // no box keep their empty rect, which getVisibleRange skips.
+        if (this.scrolled && start < 1)
+            return getVisibleRange(view.document, -Infinity, end, rect =>
+                rect.left || rect.top || rect.width || rect.height ? mapRect(rect) : rect)
+        return getVisibleRange(view.document, start, end, mapRect)
     }
     #getVisibleRange() {
         const targetView = this.#primaryView
@@ -5059,9 +5066,7 @@ export class Paginator extends HTMLElement {
                     loading ??= index
                     continue
                 }
-                const range = getVisibleRange(v.document,
-                    this.#renderedStart - off, this.#renderedEnd - off,
-                    this.#getRectMapper(v))
+                const range = this.#getVisibleRangeIn(v, off)
                 if (!range) continue
                 const coversCenter = center >= off && center < off + vSize
                 // A section with no accepted node in view (an image-only cover
@@ -5082,10 +5087,7 @@ export class Paginator extends HTMLElement {
             return fallback ?? (loading != null ? { index: loading } : collapsed)
         }
         if (!targetView.rendered) return { index: this.#primaryIndex }
-        const range = getVisibleRange(targetView.document,
-            this.#renderedStart - viewOffset,
-            this.#renderedEnd - viewOffset,
-            this.#getRectMapper(targetView))
+        const range = this.#getVisibleRangeIn(targetView, viewOffset)
         return range ? { range, index: this.#primaryIndex } : undefined
     }
     // The anchor as a place that holds whichever section is the primary one: a
