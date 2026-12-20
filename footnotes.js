@@ -266,6 +266,7 @@ export class FootnoteHandler extends EventTarget {
                     const hidden = el?.matches?.('aside') && type === 'footnote'
                     let extract = null
                     if (el) {
+                        const note = el.closest?.('.note')
                         let range
                         if (el.startContainer) {
                             range = el
@@ -285,9 +286,14 @@ export class FootnoteHandler extends EventTarget {
                         } else if (el.closest('li')) {
                             range = doc.createRange()
                             range.selectNodeContents(el.closest('li'))
-                        } else if (el.closest('.note')) {
+                        } else if (note && note !== el) {
+                            // A target inside a `.note` wrapper takes the whole
+                            // wrapper. A note whose own `<p class="note">` is
+                            // the target is a paragraph in a series: its
+                            // continuation paragraphs are siblings, so let
+                            // the note-range branches below collect them.
                             range = doc.createRange()
-                            range.selectNodeContents(el.closest('.note'))
+                            range.selectNodeContents(note)
                         } else if (check && el.children.length > 3) {
                             if (!hasLocalBacklink(el, reference, book.sections[index], href)
                                 && !isNumberedInlineNote(el, reference)) {
