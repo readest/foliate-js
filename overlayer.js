@@ -342,7 +342,8 @@ export class Overlayer {
                 : null
             const { floated, letter } = box || startContainer.nodeType !== Node.TEXT_NODE
                 ? {} : floatOf(startContainer, subRange.startOffset)
-            const textRects = box && subRange.endContainer !== startContainer
+            // WebKit gives the space that ends a wrapped word a rect of its own
+            const textRects = box && startContainer.parentElement.closest('foliate-word')
                 ? [subRange.getBoundingClientRect()] : Array.from(subRange.getClientRects())
             for (const [i, textRect] of textRects.entries()) {
                 const whole = scaled(box ? intersect(textRect, box) : textRect)
