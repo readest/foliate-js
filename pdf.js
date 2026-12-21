@@ -348,9 +348,7 @@ export const setupPanningEvents = (doc) => {
         const hasTextSelection = selection && selection.toString().length > 0
 
         const elementUnderCursor = doc.elementFromPoint(e.clientX, e.clientY)
-        const hasTextUnderneath = elementUnderCursor &&
-                             (elementUnderCursor.tagName === 'SPAN' || elementUnderCursor.tagName === 'P') &&
-                             elementUnderCursor.textContent.trim().length > 0
+        const hasTextUnderneath = !!elementUnderCursor?.closest('span, p')?.textContent.trim()
 
         if (!hasTextUnderneath && !hasTextSelection) {
             // A finger is left to scroll the page natively, and more of them
@@ -444,6 +442,8 @@ export const setupPanningEvents = (doc) => {
                 anchor = anchor === container ? null : anchor?.previousSibling
             } while (anchor && !anchor.childNodes.length)
         }
+        // Next to the line, not among its words, where it would be scaled
+        anchor = anchor?.closest?.('.textLayer span') ?? anchor
         if (!anchor || anchor === end || anchor === container || !container.contains(anchor)) return
         prevRange = range.cloneRange()
         end.setAttribute('cfi-inert', '')
@@ -796,50 +796,226 @@ const multiply = ([a, b, c, d, e, f], [a2, b2, c2, d2, e2, f2]) => [
     a * e2 + c * f2 + e, b * e2 + d * f2 + f,
 ]
 
-// The device-space boxes of the raster images a page paints, found by replaying
-// the transforms of its operator list the way pdf.js's CanvasGraphics applies
-// them. Image masks are left out: they are filled with the current color, like
-// text, and get themed with it.
-const getImageRects = ({ fnArray, argsArray }, baseTransform) => {
+// Replays the transforms of a page's operator list the way pdf.js's
+// CanvasGraphics applies them. What a caller keeps on `state` is saved and
+// restored along with them.
+const replay = function* ({ fnArray, argsArray }, baseTransform) {
     const { OPS } = pdfjsLib
-    const rects = []
     const stack = []
-    let ctm = baseTransform
+    let state = { ctm: baseTransform }
+    const save = () => {
+        stack.push(state)
+        state = { ...state }
+    }
     for (let i = 0; i < fnArray.length; i++) {
         const args = argsArray[i]
         switch (fnArray[i]) {
             case OPS.save:
             case OPS.beginGroup:
-                stack.push(ctm)
+                save()
                 break
             case OPS.restore:
             case OPS.endGroup:
             case OPS.paintFormXObjectEnd:
             case OPS.endAnnotation:
-                ctm = stack.pop() ?? ctm
+                state = stack.pop() ?? state
                 break
             case OPS.transform:
-                ctm = multiply(ctm, args)
+                state.ctm = multiply(state.ctm, args)
                 break
             case OPS.paintFormXObjectBegin:
-                stack.push(ctm)
-                if (args[0]) ctm = multiply(ctm, args[0])
+                save()
+                if (args[0]) state.ctm = multiply(state.ctm, args[0])
                 break
             case OPS.beginAnnotation:
-                stack.push(ctm)
-                ctm = multiply(multiply(baseTransform, args[2]), args[3])
+                save()
+                state.ctm = multiply(multiply(baseTransform, args[2]), args[3])
                 break
-            case OPS.paintImageXObject:
-            case OPS.paintInlineImageXObject: {
-                // images are painted into the unit square
-                const [a, b, c, d, e, f] = ctm
-                const xs = [e, a + e, c + e, a + c + e]
-                const ys = [f, b + f, d + f, b + d + f]
-                rects.push([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)])
+            default:
+                yield [fnArray[i], args, state]
+        }
+    }
+}
+
+// The device-space boxes of the raster images a page paints. Image masks are
+// left out: they are filled with the current color, like text, and get themed
+// with it.
+const getImageRects = (operatorList, baseTransform) => {
+    const { OPS } = pdfjsLib
+    const rects = []
+    for (const [fn, , { ctm }] of replay(operatorList, baseTransform)) {
+        if (fn !== OPS.paintImageXObject && fn !== OPS.paintInlineImageXObject) continue
+        // images are painted into the unit square
+        const [a, b, c, d, e, f] = ctm
+        const xs = [e, a + e, c + e, a + c + e]
+        const ys = [f, b + f, d + f, b + d + f]
+        rects.push([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)])
+    }
+    return rects
+}
+
+const IDENTITY = [1, 0, 0, 1, 0, 0]
+
+// The text of each glyph a page draws, and where it starts and ends on its
+// baseline, in the page's own units and in drawing order.
+const getGlyphs = (operatorList, commonObjs) => {
+    const { OPS } = pdfjsLib
+    const glyphs = []
+    const moveLine = (state, x, y) =>
+        state.matrix = state.lineMatrix =
+            multiply(state.lineMatrix ?? IDENTITY, [1, 0, 0, 1, x, y])
+    for (const [fn, args, state] of replay(operatorList, IDENTITY)) {
+        switch (fn) {
+            case OPS.beginText:
+                state.matrix = state.lineMatrix = IDENTITY
+                break
+            case OPS.setTextMatrix:
+                state.matrix = state.lineMatrix = args[0]
+                break
+            case OPS.setLeadingMoveText:
+                state.leading = -args[1]
+                moveLine(state, ...args)
+                break
+            case OPS.moveText:
+                moveLine(state, ...args)
+                break
+            case OPS.nextLine:
+                moveLine(state, 0, -(state.leading ?? 0))
+                break
+            case OPS.setLeading:
+                state.leading = args[0]
+                break
+            case OPS.setCharSpacing:
+                state.charSpacing = args[0]
+                break
+            case OPS.setWordSpacing:
+                state.wordSpacing = args[0]
+                break
+            case OPS.setHScale:
+                state.hScale = args[0] / 100
+                break
+            case OPS.setTextRise:
+                state.rise = args[0]
+                break
+            case OPS.setFont:
+                state.font = commonObjs.has(args[0]) ? commonObjs.get(args[0]) : null
+                state.fontSize = args[1]
+                break
+            case OPS.showText: {
+                const { font, fontSize, charSpacing = 0, wordSpacing = 0, hScale = 1, rise = 0,
+                    matrix = IDENTITY } = state
+                if (!font || font.vertical) break
+                const [a, b, c, d, e, f] = multiply(state.ctm, matrix)
+                const at = x => [a * x + c * rise + e, b * x + d * rise + f]
+                const unit = fontSize * (font.fontMatrix?.[0] ?? 0.001)
+                let x = 0
+                for (const glyph of args[0]) {
+                    if (typeof glyph === 'number') {
+                        x -= glyph * fontSize / 1000 * hScale
+                        continue
+                    }
+                    const end = x + glyph.width * unit * hScale
+                    const text = pdfjsLib.normalizeUnicode(glyph.unicode).replace(/[\s\p{Cf}]+/gu, '')
+                    if (text) glyphs.push({ text, start: at(x), end: at(end) })
+                    x = end + (charSpacing + (glyph.isSpace ? wordSpacing : 0)) * hScale
+                }
+                state.matrix = multiply(matrix, [1, 0, 0, 1, x, 0])
             }
         }
     }
-    return rects
+    return glyphs
+}
+
+// Scripts whose letters stand apart. Letter spacing would pull joined ones, or
+// a letter and its marks, away from each other.
+const SPACEABLE = /^[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Common}]+$/u
+// How far off, in ems, the words of a line may be before it is spaced.
+const MAX_DRIFT = 0.05
+
+// Where the words of a text item are drawn, along its baseline: its glyphs are
+// the next ones in drawing order, from the spot the item starts at. Null when
+// the text or the width is not the item's to the letter.
+const getDrawnWords = ({ str, transform, width }, glyphs, from) => {
+    const [a, b, , , x, y] = transform
+    const near = (p, q) => Math.abs(p - q) < 0.01
+    let i = from
+    while (i < glyphs.length && !(near(glyphs[i].start[0], x) && near(glyphs[i].start[1], y))) i++
+    const scale = Math.hypot(a, b)
+    const along = ([px, py]) => ((px - x) * a + (py - y) * b) / scale
+    const words = []
+    for (const { 0: word, index } of str.matchAll(/\S+/g)) {
+        let start, end
+        for (let n = 0; n < word.length;) {
+            const glyph = glyphs[i++]
+            if (!glyph || !word.startsWith(glyph.text, n)) return null
+            start ??= along(glyph.start)
+            end = along(glyph.end)
+            n += glyph.text.length
+        }
+        words.push({ index, word, start, end })
+    }
+    return Math.abs(words.at(-1).end - width) < scale * 0.01 ? { words, next: i } : null
+}
+
+// pdf.js sets each line of text in a stand-in font and stretches it to the
+// width of the drawn one, so the words inside the line drift from where they
+// are drawn, by most of a letter in justified text. Give each word of such a
+// line the letter spacing and the space after it that put it in place. The
+// wrappers this takes are invisible to CFIs, and as the line keeps its width,
+// `update()` can still rescale it.
+const alignWords = (items, divs, glyphs, scale) => {
+    const canvas = document.createElement('canvas')
+    const ctx = canvas.getContext('2d')
+    // Kern letters with the spaces next to them, as the page does
+    ctx.fontKerning = 'normal'
+    let next = 0
+    items.forEach((item, i) => {
+        const div = divs[i]
+        const { str, dir, transform } = item
+        const stretch = parseFloat(div?.style.getPropertyValue('--scale-x'))
+        if (!stretch || dir !== 'ltr' || !str.trim() || !SPACEABLE.test(str)) return
+        const drawn = getDrawnWords(item, glyphs, next)
+        if (!drawn) return
+        next = drawn.next
+
+        const { words } = drawn
+        const size = Math.hypot(transform[2], transform[3])
+        const font = `${size * scale}px ${div.style.fontFamily}`
+        if (ctx.font !== font) ctx.font = font
+        // In ems of the line before it is stretched, as its spacing is
+        const measure = text => ctx.measureText(text).width / (size * scale)
+        const isOff = (x, drawnX) => Math.abs(x - drawnX) * stretch > MAX_DRIFT
+        let x = 0
+        let off = words[0].index > 0
+        for (const word of words) {
+            word.start /= size * stretch
+            word.end /= size * stretch
+            word.width = measure(word.word)
+            word.advance = measure(`${word.word} `)
+            off ||= isOff(x, word.start) || isOff(x + word.width, word.end)
+            x += word.advance
+        }
+        if (!off) return
+
+        const wrap = (text, letterSpacing, wordSpacing) => {
+            const el = div.ownerDocument.createElement('foliate-word')
+            el.setAttribute('cfi-skip', '')
+            el.style.letterSpacing = `${letterSpacing.toFixed(4)}em`
+            el.style.wordSpacing = `${wordSpacing.toFixed(4)}em`
+            el.textContent = text
+            return el
+        }
+        const wrappers = words.map(({ index, word, start, end, width, advance }, k) => {
+            const after = words[k + 1]
+            const letterSpacing = (end - start - width) / Array.from(word).length
+            return wrap(str.slice(index, after?.index), letterSpacing,
+                after ? after.start - end - (advance - width) - letterSpacing : 0)
+        })
+        // An item starts at its first letter, even where a space comes before it
+        if (words[0].index) wrappers.unshift(wrap(str.slice(0, words[0].index), 0, -measure(' ')))
+        div.replaceChildren(...wrappers)
+    })
+    canvas.width = canvas.height = 0
 }
 
 // An image covering this much of the page is a scan of it: theme it like a
@@ -1179,8 +1355,14 @@ const render = async (page, doc, zoom, pageColors) => {
         if (kept?.building) kept.textLayer.cancel()
         // Clear text layer before re-rendering to prevent DOM accumulation
         container.replaceChildren()
+        const items = []
         const textLayer = new pdfjsLib.TextLayer({
-            textContentSource: await page.streamTextContent(),
+            textContentSource: (await page.streamTextContent()).pipeThrough(new TransformStream({
+                transform: (chunk, controller) => {
+                    items.push(...chunk.items)
+                    controller.enqueue(chunk)
+                },
+            })),
             container, viewport: displayViewport,
         })
         const built = { page, textLayer, building: true }
@@ -1196,6 +1378,8 @@ const render = async (page, doc, zoom, pageColors) => {
             return
         }
         built.building = false
+        if (operatorList) alignWords(items, textLayer.textDivs,
+            getGlyphs(operatorList, page.commonObjs), zoom * devicePixelRatio)
     }
 
     // Counteract the OS font-size accessibility scaling on the text layer's glyph
