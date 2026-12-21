@@ -963,7 +963,7 @@ const getDrawnWords = ({ str, transform, width }, glyphs, from) => {
 // line the letter spacing and the space after it that put it in place. The
 // wrappers this takes are invisible to CFIs, and as the line keeps its width,
 // `update()` can still rescale it.
-const alignWords = (items, divs, glyphs, scale) => {
+const alignWords = (items, divs, glyphs, scale, fontScale) => {
     const canvas = document.createElement('canvas')
     const ctx = canvas.getContext('2d')
     // Kern letters with the spaces next to them, as the page does
@@ -1000,8 +1000,10 @@ const alignWords = (items, divs, glyphs, scale) => {
         const wrap = (text, letterSpacing, wordSpacing) => {
             const el = div.ownerDocument.createElement('foliate-word')
             el.setAttribute('cfi-skip', '')
-            el.style.letterSpacing = `${letterSpacing.toFixed(4)}em`
-            el.style.wordSpacing = `${wordSpacing.toFixed(4)}em`
+            // The font size is divided by the OS's font scaling (see
+            // getFontScale), which scales the letters back but not the spacing
+            el.style.letterSpacing = `${(letterSpacing * fontScale).toFixed(4)}em`
+            el.style.wordSpacing = `${(wordSpacing * fontScale).toFixed(4)}em`
             el.textContent = text
             return el
         }
@@ -1347,6 +1349,7 @@ const render = async (page, doc, zoom, pageColors) => {
     // rebuild detaches every Range held into it, so a resize, rotation or zoom
     // made TTS skip the rest of the page it was reading.
     const container = doc.querySelector('.textLayer')
+    const fontScale = getFontScale(doc)
     const kept = textLayers.get(doc)
     const rebuild = kept?.page !== page || kept.building
     if (!rebuild) kept.textLayer.update({ viewport: displayViewport })
@@ -1379,14 +1382,13 @@ const render = async (page, doc, zoom, pageColors) => {
         }
         built.building = false
         if (operatorList) alignWords(items, textLayer.textDivs,
-            getGlyphs(operatorList, page.commonObjs), zoom * devicePixelRatio)
+            getGlyphs(operatorList, page.commonObjs), zoom * devicePixelRatio, fontScale)
     }
 
     // Counteract the OS font-size accessibility scaling on the text layer's glyph
     // size only (see getFontScale). `--text-scale-factor` feeds `font-size` and
     // nothing else, so dividing it leaves positions (which scale with
     // `--total-scale-factor`) aligned with the canvas at any font-size setting.
-    const fontScale = getFontScale(doc)
     if (fontScale !== 1) container.style.setProperty('--text-scale-factor',
         `calc(var(--total-scale-factor) * var(--min-font-size) / ${fontScale})`)
     placeLineBreaks(container)
