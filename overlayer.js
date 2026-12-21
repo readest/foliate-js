@@ -143,12 +143,6 @@ export const getClip = (el, clips) => {
     return clip
 }
 
-// The line of a PDF text layer (pdf.js) that a text node is in, if any. pdf.js
-// sets `data-main-rotation` on every text layer it renders, so a book's own
-// `textLayer` class is left alone.
-const getPDFLine = node => node.nodeType === Node.TEXT_NODE
-    ? node.parentElement?.closest('.textLayer[data-main-rotation] span') : null
-
 // For marks drawn at a place across the line, `at` from its start (0) to its
 // end (1): the rects with the edges the line has itself, which the box it
 // scrolls in may have cut, without the lines where that place is out of view.
@@ -301,10 +295,9 @@ export class Overlayer {
                 // note's bubble (readest/readest#7800).
                 if (subRange.collapsed) continue
             } else subRange.selectNode(node)
-            // The words of a PDF line can each be in an element of their own
-            // (see `alignWords` in pdf.js), but marks and note bubbles are
-            // drawn once per line.
-            const line = getPDFLine(node)
+            // Each word of a PDF line can have a wrapper (see `alignWords` in
+            // pdf.js), but marks and note bubbles are drawn once per line.
+            const line = node.parentElement?.closest('foliate-word')?.parentElement
             if (line && line === lastLine) {
                 splitRanges.at(-1).setEnd(subRange.endContainer, subRange.endOffset)
                 continue
@@ -341,11 +334,16 @@ export class Overlayer {
             // 1.45 em with Noto Sans CJK, the fallback on a Chinese-locale
             // Linux without them, so highlights ran into the lines above and
             // below (readest/readest#7853). Keep each rect to its span's box.
-            const box = getPDFLine(startContainer)?.getBoundingClientRect()
+            // pdf.js sets `data-main-rotation` on every text layer it renders,
+            // so a book's own `textLayer` class is left alone.
+            const box = startContainer.nodeType === Node.TEXT_NODE
+                ? startContainer.parentElement
+                    ?.closest('.textLayer[data-main-rotation] span')?.getBoundingClientRect()
+                : null
             const { floated, letter } = box || startContainer.nodeType !== Node.TEXT_NODE
                 ? {} : floatOf(startContainer, subRange.startOffset)
-            const textRects = box ? [subRange.getBoundingClientRect()]
-                : Array.from(subRange.getClientRects())
+            const textRects = box && subRange.endContainer !== startContainer
+                ? [subRange.getBoundingClientRect()] : Array.from(subRange.getClientRects())
             for (const [i, textRect] of textRects.entries()) {
                 const whole = scaled(box ? intersect(textRect, box) : textRect)
                 const tag = floated ?? (i === 0 ? letter : undefined)
