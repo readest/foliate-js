@@ -535,6 +535,12 @@ const uncollapse = range => {
     return range
 }
 
+// The rect of an anchor's client rects that a page shows: when the start of a
+// range is immediately after a hyphen in the previous column, there is an
+// extra zero width rect in that column
+const pageRect = rects => Array.from(rects)
+    .find(r => r.width > 0 && r.height > 0 && r.x >= 0 && r.y >= 0) || rects[0]
+
 const makeRange = (doc, node, start, end = start) => {
     const range = doc.createRange()
     range.setStart(node, start)
@@ -959,6 +965,8 @@ class View {
     #columnCount = 1
     #layout = {}
     #contentPages = 0
+    // The pages of the text, from its start, that spread spacers leave blank
+    #blankPages = []
     #bgImageSize = null
     #breakTargets = []
     // Blank pages, possibly half of one, before the content: see expand()
@@ -1027,6 +1035,22 @@ class View {
     }
     get contentPages() {
         return this.#contentPages
+    }
+    // The text's pages leave out the blank pages spacers put before a page
+    // break. Which spacers a break needs depends on how the spreads pair up,
+    // so a place counted in text pages keeps its number either way.
+    get textPages() {
+        return this.#contentPages - this.#blankPages.length
+    }
+    // A page of the text, from its start, as the text page it shows
+    textPageOf(page) {
+        return page - this.#blankPages.filter(blank => blank < page).length
+    }
+    // and back
+    pageOfText(textPage) {
+        let page = textPage
+        for (const blank of this.#blankPages) if (blank <= page) page++
+        return page
     }
     // Whole blank pages before the content
     get leadPages() {
@@ -1434,6 +1458,21 @@ class View {
         return [...targets].sort((a, b) =>
             a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1)
     }
+    // The page of the text a node starts on, from the text's start
+    #pageOf(node, columnSize) {
+        let rects
+        if (node.nodeType === Node.TEXT_NODE) {
+            const range = this.document.createRange()
+            range.selectNodeContents(node)
+            rects = range.getClientRects()
+        } else rects = node.getClientRects()
+        const rect = rects[0]
+        if (!rect) return null
+        const rootRect = this.document.documentElement.getBoundingClientRect()
+        const offset = this.#pagesDown ? rect.top - rootRect.top
+            : this.#rtl ? rootRect.right - rect.right : rect.left - rootRect.left
+        return Math.floor(offset * this.#zoom / columnSize + 0.01)
+    }
     // In a spread, a forced break starts the next spread rather than the next
     // page, as facing pages do in print (readest#6873): a block it would put on
     // a later page of a spread gets empty pages before it, one spacer each.
@@ -1444,7 +1483,6 @@ class View {
     // spread.
     #alignBreakTargets(columnSize, firstColumn) {
         const doc = this.document
-        const root = doc.documentElement
         const startsParent = el => {
             for (let n = el.parentElement.firstChild; n !== el; n = n.nextSibling)
                 if (n.nodeType === Node.ELEMENT_NODE
@@ -1455,20 +1493,7 @@ class View {
             while (el.parentElement !== doc.body && startsParent(el)) el = el.parentElement
             return el
         }
-        const rectsOf = node => {
-            if (node.nodeType !== Node.TEXT_NODE) return node.getClientRects()
-            const range = doc.createRange()
-            range.selectNodeContents(node)
-            return range.getClientRects()
-        }
-        const pageOf = node => {
-            const rect = rectsOf(node)[0]
-            if (!rect) return null
-            const rootRect = root.getBoundingClientRect()
-            const offset = this.#pagesDown ? rect.top - rootRect.top
-                : this.#rtl ? rootRect.right - rect.right : rect.left - rootRect.left
-            return Math.floor(offset * this.#zoom / columnSize + 0.01)
-        }
+        const pageOf = node => this.#pageOf(node, columnSize)
         const spacersBefore = el => {
             const spacers = []
             for (let s = el.previousElementSibling; s?.hasAttribute(SPREAD_SPACER);
@@ -1833,13 +1858,16 @@ class View {
             const otherSide = this.#pagesDown ? 'width' : 'height'
             const columnSize = this.#size / this.#columnCount
             const count = this.#columnCount
-            const { startColumn = 0, pageSpread, continued, endColumn } = this.spread?.() ?? {}
+            const { startColumn = 0, pageSpread, continued, endColumn, textSide } = this.spread?.() ?? {}
             // A spine page-spread property puts the section's first page on
             // that side of a spread (the left page is the first one, or the
             // right one right to left); `center` starts a spread
             const toSpread = (count - startColumn % count) % count
             const secondPage = pageSpread === (this.#rtl ? 'left' : 'right') ? 1 : 0
             let lead = count > 1 && pageSpread ? (toSpread + secondPage) % count : 0
+            // A jump put its text on that page of a spread (#textSides)
+            if (count > 1 && !pageSpread && textSide != null)
+                lead = ((textSide - startColumn) % count + count) % count
             // Its spine spread property or page breaks put its pages on their
             // sides of a spread
             const keepsSide = !!pageSpread || this.#breakTargets.length > 0
@@ -1895,6 +1923,9 @@ class View {
             // section doesn't fill all available columns.
             const pageCount = Math.ceil(contentSize / columnSize)
             this.#contentPages = pageCount
+            this.#blankPages = this.#breakTargets.length ? [...this.document
+                .querySelectorAll(`[${SPREAD_SPACER}]`)].map(el => this.#pageOf(el, columnSize))
+                .filter(page => page != null) : []
             // A section loaded in front of the others ends on the side of a
             // spread the next one started on, so the pages after it keep
             // theirs: blank pages go before it, or after it when its own pages
@@ -2870,6 +2901,7 @@ export class Paginator extends HTMLElement {
             pageSpread: unit?.chunk === 0 ? this.sections[index]?.pageSpread : undefined,
             continued: this.#continuesSection(index),
             endColumn: this.#endColumns.get(index),
+            textSide: this.#textSides.get(index),
         }
     }
     // The views #preloadPrev loaded in front of the others, each with the
@@ -2878,6 +2910,10 @@ export class Paginator extends HTMLElement {
     // spread it would end on: moving the page by a column instead could
     // turn it onto the section before.
     #endColumns = new Map()
+    // The page of a spread (0 the first) that the text of a view a jump laid
+    // out alone starts on (#startSpreadAtTarget). It stays there as the
+    // sections before the view load.
+    #textSides = new Map()
     // A view that changed its number of pages moves every later view's start
     // and so the side of a spread each later page falls on: lay those out
     // again, in order (#viewSpread)
@@ -2922,6 +2958,8 @@ export class Paginator extends HTMLElement {
         // their blank pages between them
         if (!keepPage) for (const i of this.#endColumns.keys())
             if (index < i) this.#endColumns.delete(i)
+        if (!keepPage) for (const i of this.#textSides.keys())
+            if (index <= i) this.#textSides.delete(i)
         let offsetBeforeExpand = null
         let place = null
         const cache = this.#pageCache
@@ -3085,6 +3123,7 @@ export class Paginator extends HTMLElement {
         this.#viewSizes.delete(index)
         this.#viewColumns.delete(index)
         this.#endColumns.delete(index)
+        this.#textSides.delete(index)
         this.#layOutViewsAfter(index)
         if (shift) this.containerPosition = position + shift
         this.#padLastPage()
@@ -4941,10 +4980,7 @@ export class Paginator extends HTMLElement {
         const rects = uncollapse(anchor)?.getClientRects?.()
         // if anchor is an element or a range
         if (rects) {
-            // when the start of the range is immediately after a hyphen in the
-            // previous column, there is an extra zero width rect in that column
-            const rect = Array.from(rects)
-                .find(r => r.width > 0 && r.height > 0 && r.x >= 0 && r.y >= 0) || rects[0]
+            const rect = pageRect(rects)
             // An anchor can have no client rects at all: a range over content
             // that is entirely absolutely positioned (e.g. a Duokan fullscreen
             // cover pins its only image) has no in-flow boxes. Bailing without
@@ -4973,15 +5009,14 @@ export class Paginator extends HTMLElement {
         const primaryView = this.#primaryView
         if (!primaryView) return
         const pagesBeforePrimary = this.#getPagesBeforeView(this.#primaryIndex)
-        const textPages = primaryView.contentPages
+        const textPages = primaryView.textPages
         // Same as the rect-less bail above: a section that measured zero
         // content pages must still settle so #scrollBounds gets seeded.
         if (!textPages) return this.#scrollToPage(pagesBeforePrimary, reason)
         // textPages is in column units; convert to spread page for scrolling
-        // past the blank pages a spine spread property puts before the text
-        const newColumn = Math.round(anchor * (textPages - 1)) + primaryView.leadPages
-        const newSpreadPage = Math.floor(newColumn / this.columnCount)
-        await this.#scrollToPage(pagesBeforePrimary + newSpreadPage, reason, smooth)
+        const column = this.#textColumn(this.#primaryIndex)
+            + primaryView.pageOfText(Math.round(anchor * (textPages - 1)))
+        await this.#scrollToPage(Math.floor(column / this.columnCount), reason, smooth)
         this.#focusDestination(focus)
     }
     // Focus the destination of a navigation the user asked for, so keyboard
@@ -5023,6 +5058,14 @@ export class Paginator extends HTMLElement {
     // getBoundingClientRect() accumulates ~0.0001px errors.
     #getPagesBeforeView(index) {
         return Math.floor(this.#getViewOffset(index) / this.size + 0.01)
+    }
+    // The page of the strip a view's text starts on: past the blank pages a
+    // spine spread property or a jump puts before it, and on the second page
+    // of a spread when the view starts beside the end of the one before
+    #textColumn(index) {
+        const view = this.#views.get(index)
+        return Math.round(this.#getViewOffset(index) / (this.size / this.columnCount))
+            + (view?.leadPages ?? 0)
     }
     // What is on screen of a view that starts `offset` into the container
     #getVisibleRangeIn(view, offset) {
@@ -5294,10 +5337,10 @@ export class Paginator extends HTMLElement {
             // by its place in the section, as #scrollToAnchor reads a fraction.
             if (range.collapsed && !this.scrolled) {
                 const view = this.#primaryView
-                const column = (this.#renderedPage - this.#getPagesBeforeView(this.#primaryIndex))
-                    * this.columnCount - view.leadPages
-                this.#anchor = view.contentPages > 1
-                    ? Math.max(0, Math.min(1, column / (view.contentPages - 1))) : 0
+                const page = view.textPageOf(this.#renderedPage * this.columnCount
+                    - this.#textColumn(this.#primaryIndex))
+                this.#anchor = view.textPages > 1
+                    ? Math.max(0, Math.min(1, page / (view.textPages - 1))) : 0
             } else this.#anchor = range
         }
 
@@ -5328,13 +5371,14 @@ export class Paginator extends HTMLElement {
     // Where the page on screen starts in a view's text, and how much of it
     // the page holds
     #pageFraction(index, view) {
-        // page is in spread units, contentPages is in column units
+        // page is in spread units, text pages are in column units
         const localPage = this.#renderedPage - this.#getPagesBeforeView(index)
-        const localColumn = localPage * this.columnCount - view.leadPages
-        const textPages = view.contentPages
+        const textPage = view.textPageOf(this.#renderedPage * this.columnCount
+            - this.#textColumn(index))
+        const { textPages } = view
         return {
             localPage,
-            fraction: textPages > 0 ? Math.max(0, Math.min(1, localColumn / textPages)) : 0,
+            fraction: textPages > 0 ? Math.max(0, Math.min(1, textPage / textPages)) : 0,
             size: textPages > 0 ? this.columnCount / textPages : 1,
         }
     }
@@ -5370,6 +5414,31 @@ export class Paginator extends HTMLElement {
             pages: Math.round(viewSize / this.size),
             atEnd: this.atEnd,
         }
+    }
+    // A jump that lays out its section alone starts a spread at its target.
+    // A section starts beside the end of the one before, so which of its pages
+    // pair up depends on the sections laid out before it. A place is saved as
+    // where its spread starts, and reopens on that spread only if the jump
+    // starts one there (readest#9160). The section before takes the blank
+    // pages this leaves once it loads (#endColumns). Not where the pairing is
+    // known without the sections before: in the book's first section, one
+    // after a `center` section, or one with a spine spread property.
+    #startSpreadAtTarget(index, anchor) {
+        const count = this.columnCount
+        const view = this.#views.get(index)
+        if (this.scrolled || count < 2 || !view || this.#views.size > 1
+            || this.noPreload || this.noContinuousScroll
+            || this.#viewSpread(index).pageSpread) return
+        const prev = this.#adjacentIndex(-1, index)
+        if (prev == null || this.sections[prev].pageSpread === 'center') return
+        const rects = uncollapse(anchor)?.getClientRects?.()
+        const rect = rects && pageRect(rects)
+        if (!rect) return
+        const side = Math.floor(this.#getRectMapper(view)(rect).left
+            / (this.size / count) + 0.01) % count
+        if (!side) return
+        this.#textSides.set(index, count - side)
+        view.expand()
     }
     // `count` is the jump's #goToCount: a jump made since goes where it was asked to
     async #display(promise, count) {
@@ -5420,11 +5489,14 @@ export class Paginator extends HTMLElement {
                 },
             }))
         }
+        const primaryView = this.#primaryView
+        const resolvedAnchor = (typeof anchor === 'function'
+            ? anchor(primaryView?.document) : anchor) ?? 0
+        if (src) this.#startSpreadAtTarget(index, resolvedAnchor)
         // Pre-load previous section when needed:
         // - Short primary alignment (section shorter than one spread)
         // - Scrolled mode with anchor in top half — so the user can
         //   scroll backward into the previous section immediately
-        const primaryView = this.#primaryView
         if (!this.noPreload && !this.noContinuousScroll && primaryView) {
             const needsPrev = (primaryView.contentPages > 0 && primaryView.contentPages < this.columnCount)
             if (needsPrev || this.scrolled) {
@@ -5439,8 +5511,6 @@ export class Paginator extends HTMLElement {
             }
         }
         if (count !== this.#goToCount) return
-        const resolvedAnchor = (typeof anchor === 'function'
-            ? anchor(primaryView.document) : anchor) ?? 0
         // Show the page before measuring it, as a page turn does: the visible
         // range, its CFI and the host's relocate handlers change nothing on
         // it, and they take a few hundred ms on a Kindle.
