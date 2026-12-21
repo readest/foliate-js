@@ -276,6 +276,7 @@ export class Overlayer {
             walker.currentNode = before ?? start.parentNode
         }
         const splitRanges = []
+        let lastLine
         for (let node = walker.nextNode(); node && !past; node = walker.nextNode()) {
             const subRange = doc.createRange()
             if (node.nodeType === Node.TEXT_NODE) {
@@ -294,6 +295,14 @@ export class Overlayer {
                 // note's bubble (readest/readest#7800).
                 if (subRange.collapsed) continue
             } else subRange.selectNode(node)
+            // Each word of a PDF line can have a wrapper (see `alignWords` in
+            // pdf.js), but marks and note bubbles are drawn once per line.
+            const line = node.parentElement?.closest('foliate-word')?.parentElement
+            if (line && line === lastLine) {
+                splitRanges.at(-1).setEnd(subRange.endContainer, subRange.endOffset)
+                continue
+            }
+            lastLine = line
             splitRanges.push(subRange)
         }
         return splitRanges.length === 0 ? [range] : splitRanges
@@ -333,7 +342,10 @@ export class Overlayer {
                 : null
             const { floated, letter } = box || startContainer.nodeType !== Node.TEXT_NODE
                 ? {} : floatOf(startContainer, subRange.startOffset)
-            for (const [i, textRect] of Array.from(subRange.getClientRects()).entries()) {
+            // WebKit gives the space that ends a wrapped word a rect of its own
+            const textRects = box && startContainer.parentElement.closest('foliate-word')
+                ? [subRange.getBoundingClientRect()] : Array.from(subRange.getClientRects())
+            for (const [i, textRect] of textRects.entries()) {
                 const whole = scaled(box ? intersect(textRect, box) : textRect)
                 const tag = floated ?? (i === 0 ? letter : undefined)
                 if (tag) whole.float = tag
