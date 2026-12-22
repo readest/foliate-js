@@ -86,22 +86,62 @@ const readComicBookInfo = async ({ getComment }) => {
     }
 }
 
+// Pages kept after the last frame showing them is gone, as many as a scrolled
+// strip holds. They are soon asked for again by a turn back, by spreads
+// regrouped around a wide page and by an image viewer going through the pages it
+// listed, and a streamed page would have to be downloaded again.
+const MAX_KEPT_PAGES = 12
+
 export const makeComicBook = async ({ entries, loadBlob, getSize, getComment }, file) => {
     const cache = new Map()
-    const urls = new Map()
+    const views = new Map()
+    let closed = false
     const load = async name => {
-        if (cache.has(name)) return cache.get(name)
-        const src = URL.createObjectURL(await loadBlob(name))
+        if (cache.has(name)) return cache.get(name).page
+        const blob = await loadBlob(name)
+        if (closed) return null
+        if (cache.has(name)) return cache.get(name).page
+        const src = URL.createObjectURL(blob)
         const page = URL.createObjectURL(
             new Blob([`<!DOCTYPE html><html><head><meta charset="utf-8"></head><body style="margin: 0"><img src="${src}"></body></html>`], { type: 'text/html' }))
-        urls.set(name, [src, page])
-        cache.set(name, page)
+        cache.set(name, { src, page })
         return page
     }
     const unload = name => {
-        urls.get(name)?.forEach?.(url => URL.revokeObjectURL(url))
-        urls.delete(name)
+        const urls = cache.get(name)
+        if (!urls) return
+        URL.revokeObjectURL(urls.src)
+        URL.revokeObjectURL(urls.page)
         cache.delete(name)
+    }
+
+    const trim = kept => {
+        const unseen = [...cache.keys()].filter(name => !views.has(name))
+        for (const name of unseen.slice(0, Math.max(0, unseen.length - kept))) unload(name)
+    }
+
+    // A spread, another reader and a scrolling frame can share this image, so
+    // each holds the page from before it loads until its frame is gone.
+    const retain = name => {
+        views.set(name, (views.get(name) ?? 0) + 1)
+        return () => {
+            const left = views.get(name) - 1
+            if (left) {
+                views.set(name, left)
+                return
+            }
+            views.delete(name)
+            // The cache is in the order the pages were left.
+            const urls = cache.get(name)
+            if (urls) {
+                cache.delete(name)
+                cache.set(name, urls)
+            }
+            trim(MAX_KEPT_PAGES)
+            // Nothing shows the book: it closed, unless this tick brings the
+            // next frame, as when the spread it opens on is regrouped.
+            if (!views.size) setTimeout(() => { if (!views.size) trim(0) })
+        }
     }
 
     const exts = ['.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp', '.svg', '.jxl', '.avif']
@@ -163,6 +203,7 @@ export const makeComicBook = async ({ entries, loadBlob, getSize, getComment }, 
     book.getCover = () => loadBlob(files[marks?.cover] ?? files[0])
     book.sections = files.map((name, index) => ({
         id: name,
+        retain: () => retain(name),
         load: () => load(name),
         unload: () => unload(name),
         size: getSize(name),
@@ -190,8 +231,8 @@ export const makeComicBook = async ({ entries, loadBlob, getSize, getComment }, 
     book.splitTOCHref = href => [href, null]
     book.getTOCFragment = doc => doc.documentElement
     book.destroy = () => {
-        for (const arr of urls.values())
-            for (const url of arr) URL.revokeObjectURL(url)
+        closed = true
+        for (const name of cache.keys()) unload(name)
     }
     return book
 }
