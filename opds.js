@@ -4,6 +4,7 @@ const NS = {
     THR: 'http://purl.org/syndication/thread/1.0',
     DC: 'http://purl.org/dc/elements/1.1/',
     DCTERMS: 'http://purl.org/dc/terms/',
+    CALIBRE: 'http://calibre.kovidgoyal.net/2009/metadata',
     FH: 'http://purl.org/syndication/history/1.0',
     PSE: 'http://vaemendis.net/opds-pse/ns',
     OS: 'http://a9.com/-/spec/opensearch/1.1/',
@@ -200,6 +201,19 @@ const getPerson = person => {
     }
 }
 
+// Maps the series of an OPDS 1.x entry to OPDS 2.0 `belongsTo`
+const getBelongsTo = children => {
+    const getText = (ns, name) => children.find(filterNS(ns)(name))?.textContent.trim()
+    const series = getText(NS.CALIBRE, 'series')
+    if (series) {
+        const position = parseFloat(getText(NS.CALIBRE, 'series_index'))
+        return { series: { name: series, position: Number.isNaN(position) ? undefined : position } }
+    }
+    // some servers put a link to the series here instead of its name
+    const name = getText(NS.DCTERMS, 'isPartOf')
+    if (name && !/^(https?:|urn:|\/)/i.test(name)) return { series: { name } }
+}
+
 export const getPublication = entry => {
     const filter = filterNS(useNS(entry.ownerDocument, NS.ATOM))
     const children = Array.from(entry.children)
@@ -226,6 +240,7 @@ export const getPublication = entry => {
                 code: category.getAttribute('term') ?? undefined,
                 scheme: category.getAttribute('scheme') ?? undefined,
             })),
+            belongsTo: getBelongsTo(children),
             rights: children.find(filter('rights'))?.textContent ?? undefined,
             [SYMBOL.CONTENT]: getContent(children.find(filter('content')) ?? children.find(filter('summary'))) ?? undefined,
         },
