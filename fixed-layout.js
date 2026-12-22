@@ -308,7 +308,6 @@ export class FixedLayout extends HTMLElement {
     #side
     #zoom
     #scaleFactor = 1.0
-    #totalScaleFactor = 1.0
     #scrollLocked = false
     // Horizontal offset handed over by #showSpread for the next #render().
     #pannedX = null
@@ -920,7 +919,6 @@ export class FixedLayout extends HTMLElement {
         if (!preview && (target.width ?? blankWidth)) scaleFactor = this.#holdScale(box =>
             this.#fitScale(pages, this.#isPortrait(box), box.width, box.height))
         scale *= scaleFactor
-        if (!preview) this.#totalScaleFactor = scale
 
         const renderPromises = []
         const transform = ({frame, styles}) => {
@@ -2080,8 +2078,6 @@ export class FixedLayout extends HTMLElement {
                 visibility: 'visible', pointerEvents: 'auto',
             })
         }
-        const first = turn.incoming.find(frame => !frame.blank)
-        this.#totalScaleFactor = parseFloat(first.element.style.width) / first.width
         this.#setOverflow(
             overflows(turn.incoming.reduce((sum, frame) => sum + parseFloat(frame.element.style.width), 0),
                 this.clientWidth),
