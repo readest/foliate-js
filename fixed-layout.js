@@ -767,6 +767,59 @@ export class FixedLayout extends HTMLElement {
         this.#lockedPanX = null
         this.style.removeProperty('--locked-pan-x')
     }
+    #failedPages = new WeakSet()
+    async #loadPageSource(section, retry = false) {
+        if (this.#failedPages.has(section) && !retry) return { failed: true }
+        try { return await section?.load?.() }
+        catch (error) {
+            if (!this.book.createPageRetry) throw error
+            this.#failedPages.add(section)
+            return { failed: true }
+        }
+    }
+    #failedPage(index, element, iframe, page) {
+        const frame = { element, iframe, failed: true,
+            width: page?.vpWidth ?? 1000, height: page?.vpHeight ?? 1400 }
+        iframe.dataset.sectionIndex = index
+        iframe.style.visibility = 'hidden'
+        const button = this.book.createPageRetry(index)
+        Object.assign(button.style, { position: 'absolute', inset: '0', margin: 'auto',
+            width: 'fit-content', height: 'fit-content' })
+        element.append(button)
+        button.onclick = async event => {
+            event.stopPropagation()
+            if (button.disabled) return
+            button.disabled = true
+            const section = this.book.sections[index]
+            const release = section.retain?.()
+            try {
+                const src = await this.#loadPageSource(section, true)
+                if (!src || src.failed || this.#destroyed || !element.isConnected) return
+                this.#failedPages.delete(section)
+                if (page) {
+                    this.#teardownScrollPage(page)
+                    await this.#loadScrollPage(page, src)
+                }
+                // Scroll mode keeps the previous spread mounted. Repair its copy too.
+                const spread = this.getSpreadOf(section)
+                const cached = this.#prerenderedSpreads.get(`spread-${spread?.index}`)?.[spread?.side]
+                if (!cached?.failed) return
+                const replacement = await this.#createFrame({ index, src, detached: true })
+                if (this.#destroyed || !cached.element.isConnected || !cached.failed) {
+                    replacement.element.remove()
+                    return
+                }
+                cached.element.remove()
+                Object.assign(cached, replacement, { failed: false })
+                if (!this.#scrollMode && this.#index === spread.index)
+                    await this.#showSpread(this.#index, this.#side)
+            } finally {
+                release?.()
+                button.disabled = false
+            }
+        }
+        return frame
+    }
     async #createFrame({ index, src: srcOption, detached = false }) {
         const srcOptionIsString = typeof srcOption === 'string'
         const src = srcOptionIsString ? srcOption : srcOption?.src
@@ -797,6 +850,7 @@ export class FixedLayout extends HTMLElement {
             })
         }
 
+        if (srcOption?.failed) return this.#failedPage(index, element, iframe)
         if (!src) return { blank: true, element, iframe }
         return new Promise(resolve => {
             iframe.addEventListener('load', async () => {
@@ -1077,7 +1131,7 @@ export class FixedLayout extends HTMLElement {
                     const section = spread[side]
                     frames[side] = { release: section?.retain?.() }
                     inputs[side] = {
-                        index: this.book.sections.indexOf(section), src: await section?.load?.(),
+                        index: this.book.sections.indexOf(section), src: await this.#loadPageSource(section),
                     }
                 }
                 if (this.#regroup(preload) === false) return null
@@ -1149,7 +1203,7 @@ export class FixedLayout extends HTMLElement {
         return true
     }
     #ensureOverlayerForFrame(frame) {
-        if (!frame?.iframe) return
+        if (!frame?.iframe || frame.failed) return
         const index = frame.iframe.dataset.sectionIndex != null
             ? parseInt(frame.iframe.dataset.sectionIndex) : undefined
         const doc = frame.iframe.contentDocument
@@ -1425,6 +1479,7 @@ export class FixedLayout extends HTMLElement {
         // Place directly in the placeholder — no root append + reparent
         pageData.el.append(element)
 
+        if (srcOption?.failed) return this.#failedPage(pageData.index, element, iframe, pageData)
         if (!src) return { blank: true, element, iframe }
         return new Promise(resolve => {
             iframe.addEventListener('load', async () => {
@@ -1448,7 +1503,7 @@ export class FixedLayout extends HTMLElement {
             }
         })
     }
-    async #loadScrollPage(pageData) {
+    async #loadScrollPage(pageData, retrySource) {
         if (pageData.state !== 'idle') return
         pageData.state = 'loading'
         this.#scrollLoadingCount++
@@ -1459,7 +1514,7 @@ export class FixedLayout extends HTMLElement {
 
         let release = pageData.section.retain?.()
         try {
-            const src = await pageData.section.load?.()
+            const src = retrySource ?? await this.#loadPageSource(pageData.section)
             // Bail if cancelled or mode changed
             if (this.#scrollLoadGen.get(pageData.index) !== gen || !this.#scrollMode) {
                 pageData.state = 'idle'
@@ -1497,6 +1552,7 @@ export class FixedLayout extends HTMLElement {
             this.#restoreScrollModeAnchor(scrollAnchor)
             this.#updateScrollWindow()
 
+            if (frame.failed) return
             // Make the page interactive right away when idle so text selection
             // and taps work without first scrolling. While scrolling, leave it
             // inert (the scroll-settle handler turns it back on) so its pointer
