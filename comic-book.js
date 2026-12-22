@@ -153,14 +153,13 @@ export const makeComicBook = async ({ entries, loadBlob, getSize, getComment }, 
     }
     if (xml?.rtl) book.dir = 'rtl'
     book.getCover = () => loadBlob(files[xml?.cover] ?? files[0])
-    book.sections = files.map(name => ({
+    book.sections = files.map((name, index) => ({
         id: name,
         load: () => load(name),
         unload: () => unload(name),
         size: getSize(name),
+        pageSpread: xml?.spreads.has(index) ? 'center' : undefined,
     }))
-    for (const index of xml?.spreads ?? [])
-        if (book.sections[index]) book.sections[index].pageSpread = 'center'
     book.toc = files.map(name => ({ label: name, href: name }))
     book.rendition = { layout: 'pre-paginated' }
     book.resolveHref = href => ({ index: book.sections.findIndex(s => s.id === href) })
