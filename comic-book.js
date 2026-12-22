@@ -36,8 +36,18 @@ const readComicInfoXML = async ({ entries, loadBlob }) => {
         return `${yyyyMm}-${String(day).padStart(2, '0')}`
     }
     const subjects = getSubjects()
+    let cover
+    const spreads = new Set()
+    for (const page of doc.getElementsByTagName('Page')) {
+        const image = page.getAttribute('Image')
+        if (!/^\d+$/.test(image)) continue
+        if (page.getAttribute('Type') === 'FrontCover') cover ??= Number(image)
+        if (/^(true|1)$/i.test(page.getAttribute('DoublePage'))) spreads.add(Number(image))
+    }
     return {
         title: get('Title'),
+        rtl: get('Manga') === 'YesAndRightToLeft',
+        cover, spreads,
         publisher: get('Publisher'),
         language: get('LanguageISO'),
         author: get('Writer'),
@@ -141,13 +151,16 @@ export const makeComicBook = async ({ entries, loadBlob, getSize, getComment }, 
         if (merged.seriesTotal) series.total = merged.seriesTotal
         book.metadata.belongsTo = { series }
     }
-    book.getCover = () => loadBlob(files[0])
+    if (xml?.rtl) book.dir = 'rtl'
+    book.getCover = () => loadBlob(files[xml?.cover] ?? files[0])
     book.sections = files.map(name => ({
         id: name,
         load: () => load(name),
         unload: () => unload(name),
         size: getSize(name),
     }))
+    for (const index of xml?.spreads ?? [])
+        if (book.sections[index]) book.sections[index].pageSpread = 'center'
     book.toc = files.map(name => ({ label: name, href: name }))
     book.rendition = { layout: 'pre-paginated' }
     book.resolveHref = href => ({ index: book.sections.findIndex(s => s.id === href) })
