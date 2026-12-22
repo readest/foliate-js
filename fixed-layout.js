@@ -933,6 +933,8 @@ export class FixedLayout extends HTMLElement {
                     // the rebuild, re-emit create-overlayer so listeners can
                     // re-anchor annotations against the fresh DOM.
                     const refreshed = p.then(() => this.#refreshOverlayerForFrame(frame))
+                    // A resize can start a draw without awaiting its result.
+                    refreshed.catch(error => console.warn('Failed to render page', error))
                     frame.rendered = refreshed
                     renderPromises.push(refreshed)
                 }
@@ -1616,8 +1618,9 @@ export class FixedLayout extends HTMLElement {
                 // A render that finds the page already drawn returns at once,
                 // so wait on every render begun: the text layer is in place
                 // once they all settle.
-                frame.rendered = Promise.all([frame.rendered, p])
-                p.then(() => this.#refreshOverlayerForFrame(frame))
+                const refreshed = p.then(() => this.#refreshOverlayerForFrame(frame))
+                frame.rendered = Promise.all([frame.rendered, refreshed])
+                frame.rendered.catch(error => console.warn('Failed to render scroll page', error))
             }
             Object.assign(frame.iframe.style, {
                 width: `${vw * scale}px`,
@@ -1933,7 +1936,7 @@ export class FixedLayout extends HTMLElement {
         }
         const side = explicitSide ?? (frames.center ? 'center'
             : frames.left?.blank ? 'right' : frames.right?.blank ? 'left'
-                : forward !== this.rtl ? 'left' : 'right')
+            : forward !== this.rtl ? 'left' : 'right')
         const scaleFactor = this.#pageTurnScaleFactor
         await Promise.all(this.#render(side, true, frames))
         return { index, side, frames, scaleFactor }
