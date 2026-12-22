@@ -106,8 +106,8 @@ const citesNote = (a, note) => {
 
 // A long note can be its `<p class="note">` and plain paragraphs after it
 // (readest/readest#9052). They are the note's only when they run on to the
-// next note and don't cite it, as chapter text with notes set between its
-// paragraphs does: return that note, or null to keep the paragraph alone. A
+// next note and cite neither note, as chapter text with notes set between
+// its paragraphs does: return that note, or null to keep the paragraph alone. A
 // note hidden in the text stays alone, to be shown inside a reset copy of it
 const getNoteContinuationEnd = el => {
     if (el.hidden || el.ownerDocument.defaultView.getComputedStyle(el).display === 'none') return null
@@ -117,7 +117,7 @@ const getNoteContinuationEnd = el => {
         links.push(...next.querySelectorAll('a[href]'))
     if (next === el.nextElementSibling || !next?.matches('.note') || !isNextFootnote(next, el))
         return null
-    return links.some(a => citesNote(a, next)) ? null : next
+    return links.some(a => citesNote(a, next) || citesNote(a, el)) ? null : next
 }
 
 const getReferencedType = el => {
