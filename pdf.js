@@ -1599,6 +1599,7 @@ export const makePDF = async file => {
     const transport = new pdfjsLib.PDFDataRangeTransport(file.size, [])
     let active = 0
     let canBatch = true
+    let opened = false
     const queue = []
     // PDFDataRangeTransport has no error callback. A missing range can keep
     // even a page's text or render promise pending after the worker stops.
@@ -1636,7 +1637,6 @@ export const makePDF = async file => {
                 target?.fontLoader?.clear?.()
                 target?.filterFactory?.destroy?.()
                 target?.messageHandler?.destroy?.()
-                loadingTask._rendererWorker?.destroy?.()
             } catch (e) {
                 console.warn('Failed to release PDF resources', e)
             } finally {
@@ -1671,10 +1671,19 @@ export const makePDF = async file => {
             // Retry once at the original sizes in the same slot. Don't keep
             // asking this provider for larger reads if it cannot serve them.
             if (ranges.length > 1) canBatch = false
-            for (const [low, high] of ranges) {
+            for (const [low, high, tries = 0] of ranges) {
                 if (signal.aborted) return
-                const part = await readRange(file.slice(low, high), high - low)
-                if (!signal.aborted) transport.onDataRange(low, part)
+                try {
+                    const part = await readRange(file.slice(low, high), high - low)
+                    if (!signal.aborted) transport.onDataRange(low, part)
+                } catch (error) {
+                    if (!opened) throw error
+                    // PDF.js keeps waiting and never asks again. Read it again
+                    // later, so that an open book streamed from a server
+                    // outlives a dropped connection.
+                    setTimeout(() => transport.requestDataRange(low, high, tries + 1),
+                        Math.min(1000 * 2 ** tries, 10000))
+                }
             }
             return
         }
@@ -1689,9 +1698,9 @@ export const makePDF = async file => {
             read().catch(destroy).finally(() => { active--; pump() })
         }
     }
-    transport.requestDataRange = (begin, end) => {
+    transport.requestDataRange = (begin, end, tries) => {
         if (signal.aborted) return
-        queue.push([begin, end])
+        queue.push([begin, end, tries])
         pump()
     }
     const loadingTask = pdfjsLib.getDocument({
@@ -1716,7 +1725,9 @@ export const makePDF = async file => {
     })
     try {
         pdf = await guard(() => loadingTask.promise)()
-        return await guard(makeBook)(pdf, signal, guard, destroy)
+        const book = await guard(makeBook)(pdf, signal, guard, destroy)
+        opened = true
+        return book
     } catch (error) {
         destroy(error)
         throw error
