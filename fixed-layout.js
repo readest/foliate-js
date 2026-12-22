@@ -1070,25 +1070,27 @@ export class FixedLayout extends HTMLElement {
         if (this.#loadingSpreads.has(key)) return this.#loadingSpreads.get(key)
         const spread = this.#spreads[index]
         const loading = (async () => {
-            const inputs = {}
-            for (const side of spread.center ? ['center'] : ['left', 'right']) {
-                const section = spread[side]
-                inputs[side] = {
-                    index: this.book.sections.indexOf(section), src: await section?.load?.(),
-                }
-            }
-            if (this.#regroup(preload) === false) return null
-            if (this.#destroyed || this.#spreads[index] !== spread) return null
             const frames = {}
-            for (const [side, input] of Object.entries(inputs))
-                frames[side] = await this.#createFrame({ ...input, detached: true })
-            if (this.#destroyed || this.#spreads[index] !== spread) {
-                for (const frame of Object.values(frames)) frame.element.remove()
-                return null
+            const inputs = {}
+            try {
+                for (const side of spread.center ? ['center'] : ['left', 'right']) {
+                    const section = spread[side]
+                    frames[side] = { release: section?.retain?.() }
+                    inputs[side] = {
+                        index: this.book.sections.indexOf(section), src: await section?.load?.(),
+                    }
+                }
+                if (this.#regroup(preload) === false) return null
+                if (this.#destroyed || this.#spreads[index] !== spread) return null
+                for (const [side, input] of Object.entries(inputs))
+                    Object.assign(frames[side], await this.#createFrame({ ...input, detached: true }))
+                if (this.#destroyed || this.#spreads[index] !== spread) return null
+                this.#prerenderedSpreads.set(key, frames)
+                this.#touchSpread(key)
+                return frames
+            } finally {
+                if (this.#prerenderedSpreads.get(key) !== frames) this.#discardFrames(frames)
             }
-            this.#prerenderedSpreads.set(key, frames)
-            this.#touchSpread(key)
-            return frames
         })()
         this.#loadingSpreads.set(key, loading)
         try { return await loading }
@@ -1455,6 +1457,7 @@ export class FixedLayout extends HTMLElement {
         const gen = (this.#scrollLoadGen.get(pageData.index) || 0) + 1
         this.#scrollLoadGen.set(pageData.index, gen)
 
+        let release = pageData.section.retain?.()
         try {
             const src = await pageData.section.load?.()
             // Bail if cancelled or mode changed
@@ -1476,6 +1479,8 @@ export class FixedLayout extends HTMLElement {
                 return
             }
 
+            frame.release = release
+            release = null
             pageData.frame = frame
             pageData.state = 'loaded'
             const scrollAnchor = this.#captureScrollModeAnchor()
@@ -1552,6 +1557,7 @@ export class FixedLayout extends HTMLElement {
             // reschedule retry a persistently failing page in a tight async loop.
             pageData.state = 'error'
         } finally {
+            release?.()
             this.#scrollLoadingCount = Math.max(0, this.#scrollLoadingCount - 1)
             // A concurrency slot freed up: pull in the next nearest page (and
             // apply any pending eviction now that this page's state has settled).
@@ -1568,6 +1574,7 @@ export class FixedLayout extends HTMLElement {
             const idx = pageData.index
             this.#overlayers.delete(idx)
             pageData.frame.element?.remove()
+            pageData.frame.release?.()
         }
         pageData.frame = null
         pageData.state = 'idle'
@@ -1764,14 +1771,7 @@ export class FixedLayout extends HTMLElement {
         this.#spread(spreadMode)
         const { index } = this.getSpreadOf(section)
         this.#index = -1
-        for (const frames of this.#prerenderedSpreads.values()) {
-            if (frames.center) {
-                frames.center.element?.remove()
-            } else {
-                frames.left?.element?.remove()
-                frames.right?.element?.remove()
-            }
-        }
+        for (const frames of this.#prerenderedSpreads.values()) this.#discardFrames(frames)
         this.#prerenderedSpreads.clear()
         this.#spreadAccessTime.clear()
         this.#overlayers.clear()
@@ -2225,6 +2225,8 @@ export class FixedLayout extends HTMLElement {
                     // zoomed in lands at fit-page and draws again.
                     await Promise.all(this.#render(side, false, frames, this.#scaleFactor))
                 } catch {
+                    if (isStale()) return
+                    this.#discardFrames(this.#prerenderedSpreads.get(cacheKey))
                     this.#prerenderedSpreads.delete(cacheKey)
                 } finally {
                     this.#activePreloads--
@@ -2261,21 +2263,19 @@ export class FixedLayout extends HTMLElement {
         if (framesToDelete.length > 0) {
             framesToDelete.forEach(key => {
                 const frames = this.#prerenderedSpreads.get(key)
-                if (frames) {
-                    if (frames.center) {
-                        this.#removeOverlayerForFrame(frames.center)
-                        frames.center.element?.remove()
-                    } else {
-                        this.#removeOverlayerForFrame(frames.left)
-                        this.#removeOverlayerForFrame(frames.right)
-                        frames.left?.element?.remove()
-                        frames.right?.element?.remove()
-                    }
-                }
+                this.#discardFrames(frames, true)
 
                 this.#prerenderedSpreads.delete(key)
                 this.#spreadAccessTime.delete(key)
             })
+        }
+    }
+    #discardFrames(frames, removeOverlays = false) {
+        if (!frames) return
+        for (const frame of Object.values(frames)) {
+            if (removeOverlays) this.#removeOverlayerForFrame(frame)
+            frame.element?.remove()
+            frame.release?.()
         }
     }
     #removeOverlayerForFrame(frame) {
@@ -2645,14 +2645,7 @@ export class FixedLayout extends HTMLElement {
                 this.#scrollContainer = null
             }
         }
-        for (const frames of this.#prerenderedSpreads.values()) {
-            if (frames.center) {
-                frames.center.element?.remove()
-            } else {
-                frames.left?.element?.remove()
-                frames.right?.element?.remove()
-            }
-        }
+        for (const frames of this.#prerenderedSpreads.values()) this.#discardFrames(frames)
         this.#prerenderedSpreads.clear()
         this.#spreadAccessTime.clear()
         this.#overlayers.clear()

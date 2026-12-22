@@ -75,19 +75,23 @@ const readComicBookInfo = async ({ getComment }) => {
 
 export const makeComicBook = async ({ entries, loadBlob, getSize, getComment }, file) => {
     const cache = new Map()
-    const urls = new Map()
+    let closed = false
     const load = async name => {
-        if (cache.has(name)) return cache.get(name)
-        const src = URL.createObjectURL(await loadBlob(name))
+        if (cache.has(name)) return cache.get(name).page
+        const blob = await loadBlob(name)
+        if (closed) return null
+        if (cache.has(name)) return cache.get(name).page
+        const src = URL.createObjectURL(blob)
         const page = URL.createObjectURL(
             new Blob([`<!DOCTYPE html><html><head><meta charset="utf-8"></head><body style="margin: 0"><img src="${src}"></body></html>`], { type: 'text/html' }))
-        urls.set(name, [src, page])
-        cache.set(name, page)
+        cache.set(name, { src, page })
         return page
     }
     const unload = name => {
-        urls.get(name)?.forEach?.(url => URL.revokeObjectURL(url))
-        urls.delete(name)
+        const urls = cache.get(name)
+        if (!urls) return
+        URL.revokeObjectURL(urls.src)
+        URL.revokeObjectURL(urls.page)
         cache.delete(name)
     }
 
@@ -142,20 +146,28 @@ export const makeComicBook = async ({ entries, loadBlob, getSize, getComment }, 
         book.metadata.belongsTo = { series }
     }
     book.getCover = () => loadBlob(files[0])
-    book.sections = files.map(name => ({
-        id: name,
-        load: () => load(name),
-        unload: () => unload(name),
-        size: getSize(name),
-    }))
+    book.sections = files.map(name => {
+        let views = 0
+        return {
+            id: name,
+            load: () => load(name),
+            unload: () => unload(name),
+            size: getSize(name),
+            // A spread, another reader and a scrolling frame can share this image.
+            retain() {
+                views++
+                return () => { if (--views === 0) unload(name) }
+            },
+        }
+    })
     book.toc = files.map(name => ({ label: name, href: name }))
     book.rendition = { layout: 'pre-paginated' }
     book.resolveHref = href => ({ index: book.sections.findIndex(s => s.id === href) })
     book.splitTOCHref = href => [href, null]
     book.getTOCFragment = doc => doc.documentElement
     book.destroy = () => {
-        for (const arr of urls.values())
-            for (const url of arr) URL.revokeObjectURL(url)
+        closed = true
+        for (const name of cache.keys()) unload(name)
     }
     return book
 }
