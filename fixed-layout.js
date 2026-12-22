@@ -799,6 +799,7 @@ export class FixedLayout extends HTMLElement {
             })
         }
 
+        if (srcOption?.failed) return { failed: true, element, iframe }
         if (!src) return { blank: true, element, iframe }
         return new Promise(resolve => {
             iframe.addEventListener('load', async () => {
@@ -930,7 +931,7 @@ export class FixedLayout extends HTMLElement {
 
         const renderPromises = []
         const transform = ({frame, styles}) => {
-            let { element, iframe, width, height, blank, onZoom } = frame
+            let { element, iframe, width, height, blank, failed, onZoom } = frame
             if (!iframe) return
             if (shown.includes(frame)) return { width: element.clientWidth, height: element.clientHeight }
             if (onZoom) {
@@ -961,7 +962,7 @@ export class FixedLayout extends HTMLElement {
                 height: `${height * iframeScale}px`,
                 transform: onZoom ? 'none' : `scale(${scale})`,
                 transformOrigin: 'top left',
-                display: blank ? 'none' : 'block',
+                display: blank || failed ? 'none' : 'block',
             })
             Object.assign(element.style, {
                 width: `${(width ?? blankWidth) * scale}px`,
@@ -1074,7 +1075,14 @@ export class FixedLayout extends HTMLElement {
     async #loadSpreadFrames(index, preload = false) {
         const key = `spread-${index}`
         const cached = this.#prerenderedSpreads.get(key)
-        if (cached) return cached
+        if (cached) {
+            const frames = Object.values(cached)
+            const shown = [this.#left, this.#right, this.#center]
+            if (!frames.some(frame => frame.failed) || frames.some(frame => shown.includes(frame))) return cached
+            // Coming back to a page that failed to load asks for it again.
+            this.#discardFrames(cached, true)
+            this.#prerenderedSpreads.delete(key)
+        }
         if (this.#loadingSpreads.has(key)) return this.#loadingSpreads.get(key)
         const spread = this.#spreads[index]
         const loading = (async () => {
@@ -1084,8 +1092,13 @@ export class FixedLayout extends HTMLElement {
                 for (const side of spread.center ? ['center'] : ['left', 'right']) {
                     const section = spread[side]
                     frames[side] = { release: section?.retain?.() }
-                    inputs[side] = {
-                        index: this.book.sections.indexOf(section), src: await section?.load?.(),
+                    const index = this.book.sections.indexOf(section)
+                    try { inputs[side] = { index, src: await section?.load?.() } }
+                    catch (error) {
+                        // Not kept: turning to the page asks for it again.
+                        if (preload) return null
+                        console.warn('Failed to load page', index, error)
+                        inputs[side] = { index, src: { failed: true } }
                     }
                 }
                 if (this.#regroup(preload) === false) return null
@@ -1094,6 +1107,9 @@ export class FixedLayout extends HTMLElement {
                 for (const [side, input] of Object.entries(inputs))
                     Object.assign(frames[side], await this.#createFrame({ ...input, detached: true }))
                 if (this.#destroyed || this.#spreads[index] !== spread) return null
+                // A page that failed to load is left empty, the size of the one beside it.
+                const { width = 1000, height = 1400 } = Object.values(frames).find(frame => frame.width) ?? {}
+                for (const frame of Object.values(frames)) if (frame.failed) Object.assign(frame, { width, height })
                 this.#prerenderedSpreads.set(key, frames)
                 this.#touchSpread(key)
                 return frames
@@ -1241,10 +1257,8 @@ export class FixedLayout extends HTMLElement {
             if (page.index >= from && page.index < to) continue
             if (page.visible) changed = true
             page.visible = false
-            if (page.state !== 'loading' && page.state !== 'loaded') {
-                page.el.remove()
-                this.#scrollMounted.delete(page)
-            }
+            // Scrolling back to a page that failed to load asks for it again.
+            if (page.state !== 'loading' && page.state !== 'loaded') this.#teardownScrollPage(page)
         }
         for (let i = from; i < to; i++) {
             const page = this.#scrollPages[i]
