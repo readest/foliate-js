@@ -308,7 +308,6 @@ export class FixedLayout extends HTMLElement {
     #side
     #zoom
     #scaleFactor = 1.0
-    #totalScaleFactor = 1.0
     #scrollLocked = false
     // Horizontal offset handed over by #showSpread for the next #render().
     #pannedX = null
@@ -588,7 +587,7 @@ export class FixedLayout extends HTMLElement {
         if (this.#pageTurn && !this.#pageTurn.committing) this.cancelPageTurn()
         switch (name) {
             case 'zoom':
-                this.#zoom = value !== 'fit-width' && value !== 'fit-page'
+                this.#zoom = !['fit-page', 'fit-width', 'fit-height'].includes(value)
                     ? parseFloat(value) : value
                 this.#render()
                 break
@@ -865,6 +864,11 @@ export class FixedLayout extends HTMLElement {
         if (typeof this.#zoom === 'number' && !isNaN(this.#zoom)) return this.#zoom
         const blankWidth = left.width ?? right.width ?? 0
         const blankHeight = left.height ?? right.height ?? 0
+        if (this.#zoom === 'fit-height') {
+            const pageHeight = portrait || center ? target.height ?? blankHeight
+                : Math.max(left.height ?? blankHeight, right.height ?? blankHeight)
+            return pageHeight ? height / pageHeight : 1
+        }
         return (this.#zoom === 'fit-width'
             ? (portrait || center
                 ? width / (target.width ?? blankWidth)
@@ -920,7 +924,6 @@ export class FixedLayout extends HTMLElement {
         if (!preview && (target.width ?? blankWidth)) scaleFactor = this.#holdScale(box =>
             this.#fitScale(pages, this.#isPortrait(box), box.width, box.height))
         scale *= scaleFactor
-        if (!preview) this.#totalScaleFactor = scale
 
         const renderPromises = []
         const transform = ({frame, styles}) => {
@@ -935,6 +938,8 @@ export class FixedLayout extends HTMLElement {
                     // the rebuild, re-emit create-overlayer so listeners can
                     // re-anchor annotations against the fresh DOM.
                     const refreshed = p.then(() => this.#refreshOverlayerForFrame(frame))
+                    // A resize can start a draw without awaiting its result.
+                    refreshed.catch(error => console.warn('Failed to render page', error))
                     frame.rendered = refreshed
                     renderPromises.push(refreshed)
                 }
@@ -1625,8 +1630,9 @@ export class FixedLayout extends HTMLElement {
                 // A render that finds the page already drawn returns at once,
                 // so wait on every render begun: the text layer is in place
                 // once they all settle.
-                frame.rendered = Promise.all([frame.rendered, p])
-                p.then(() => this.#refreshOverlayerForFrame(frame))
+                const refreshed = p.then(() => this.#refreshOverlayerForFrame(frame))
+                frame.rendered = Promise.all([frame.rendered, refreshed])
+                frame.rendered.catch(error => console.warn('Failed to render scroll page', error))
             }
             Object.assign(frame.iframe.style, {
                 width: `${vw * scale}px`,
@@ -1935,7 +1941,7 @@ export class FixedLayout extends HTMLElement {
         }
         const side = explicitSide ?? (frames.center ? 'center'
             : frames.left?.blank ? 'right' : frames.right?.blank ? 'left'
-                : forward !== this.rtl ? 'left' : 'right')
+            : forward !== this.rtl ? 'left' : 'right')
         const scaleFactor = this.#pageTurnScaleFactor
         await Promise.all(this.#render(side, true, frames))
         return { index, side, frames, scaleFactor }
@@ -2080,8 +2086,6 @@ export class FixedLayout extends HTMLElement {
                 visibility: 'visible', pointerEvents: 'auto',
             })
         }
-        const first = turn.incoming.find(frame => !frame.blank)
-        this.#totalScaleFactor = parseFloat(first.element.style.width) / first.width
         this.#setOverflow(
             overflows(turn.incoming.reduce((sum, frame) => sum + parseFloat(frame.element.style.width), 0),
                 this.clientWidth),
