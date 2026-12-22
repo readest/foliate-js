@@ -587,7 +587,7 @@ export class FixedLayout extends HTMLElement {
         if (this.#pageTurn && !this.#pageTurn.committing) this.cancelPageTurn()
         switch (name) {
             case 'zoom':
-                this.#zoom = value !== 'fit-width' && value !== 'fit-page'
+                this.#zoom = !['fit-page', 'fit-width', 'fit-height'].includes(value)
                     ? parseFloat(value) : value
                 this.#render()
                 break
@@ -864,6 +864,11 @@ export class FixedLayout extends HTMLElement {
         if (typeof this.#zoom === 'number' && !isNaN(this.#zoom)) return this.#zoom
         const blankWidth = left.width ?? right.width ?? 0
         const blankHeight = left.height ?? right.height ?? 0
+        if (this.#zoom === 'fit-height') {
+            const pageHeight = portrait || center ? target.height ?? blankHeight
+                : Math.max(left.height ?? blankHeight, right.height ?? blankHeight)
+            return pageHeight ? height / pageHeight : 1
+        }
         return (this.#zoom === 'fit-width'
             ? (portrait || center
                 ? width / (target.width ?? blankWidth)
