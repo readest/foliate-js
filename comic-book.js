@@ -36,8 +36,19 @@ const readComicInfoXML = async ({ entries, loadBlob }) => {
         return `${yyyyMm}-${String(day).padStart(2, '0')}`
     }
     const subjects = getSubjects()
+    let cover
+    const spreads = new Set()
+    for (const page of doc.getElementsByTagName('Page')) {
+        const image = page.getAttribute('Image')
+        if (!/^\d+$/.test(image)) continue
+        if (page.getAttribute('Type') === 'FrontCover') cover ??= Number(image)
+        if (/^(true|1)$/i.test(page.getAttribute('DoublePage'))) spreads.add(Number(image))
+    }
     return {
         title: get('Title'),
+        rtl: get('Manga') === 'YesAndRightToLeft',
+        folder: entry.filename.slice(0, entry.filename.lastIndexOf('/') + 1),
+        cover, spreads,
         publisher: get('Publisher'),
         language: get('LanguageISO'),
         author: get('Writer'),
@@ -145,12 +156,17 @@ export const makeComicBook = async ({ entries, loadBlob, getSize, getComment }, 
         if (merged.seriesVolume) series.volume = merged.seriesVolume
         book.metadata.belongsTo = { series }
     }
-    book.getCover = () => loadBlob(files[0])
-    book.sections = files.map(name => ({
+    if (xml?.rtl) book.dir = 'rtl'
+    // ComicInfo.xml numbers the pages from its own folder: beside one chapter
+    // of several, its numbers don't name pages of the book.
+    const marks = xml && files.every(name => name.startsWith(xml.folder)) ? xml : null
+    book.getCover = () => loadBlob(files[marks?.cover] ?? files[0])
+    book.sections = files.map((name, index) => ({
         id: name,
         load: () => load(name),
         unload: () => unload(name),
         size: getSize(name),
+        pageSpread: marks?.spreads.has(index) ? 'center' : undefined,
     }))
     book.toc = []
     for (const [index, href] of files.entries()) {
