@@ -41,6 +41,7 @@ const readComicInfoXML = async ({ entries, loadBlob }) => {
         publisher: get('Publisher'),
         language: get('LanguageISO'),
         author: get('Writer'),
+        translator: get('Translator'),
         published: getPublished(),
         description: get('Summary'),
         subject: subjects.length ? subjects : undefined,
@@ -48,7 +49,6 @@ const readComicInfoXML = async ({ entries, loadBlob }) => {
         series: get('Series'),
         seriesPosition: get('Number'),
         seriesVolume: get('Volume'),
-        translator: get('Translator'),
         seriesTotal: get('Count'),
     }
 }
@@ -132,6 +132,7 @@ export const makeComicBook = async ({ entries, loadBlob, getSize, getComment }, 
         publisher: merged.publisher,
         language: merged.language,
         author: merged.author,
+        translator: merged.translator,
         published: merged.published,
         description: merged.description,
         subject: merged.subject,
@@ -142,7 +143,6 @@ export const makeComicBook = async ({ entries, loadBlob, getSize, getComment }, 
         if (merged.seriesPosition) series.position = merged.seriesPosition
         if (merged.seriesTotal) series.total = merged.seriesTotal
         if (merged.seriesVolume) series.volume = merged.seriesVolume
-        if (merged.translator) series.translator = merged.translator
         book.metadata.belongsTo = { series }
     }
     book.getCover = () => loadBlob(files[0])
