@@ -252,12 +252,15 @@ function* getPDFSentenceBlocks(doc, textLayer) {
     const fullText = nodes.map(n => n.nodeValue).join('')
     if (!fullText.trim()) return
 
-    // Find sentence boundary positions
+    // Find sentence boundary positions, none after an abbreviation (as in
+    // getSegmenter)
     const lang = getLang(textLayer) || undefined
     const segmenter = new Intl.Segmenter(lang, { granularity: 'sentence' })
     const boundaries = new Set()
-    for (const { index } of relocateTrailingOpeners([...segmenter.segment(fullText)]))
-        if (index > 0) boundaries.add(index)
+    const segments = relocateTrailingOpeners([...segmenter.segment(fullText)])
+    for (let i = 1; i < segments.length; i++)
+        if (!endsWithAbbreviation.test(' ' + segments[i - 1].segment))
+            boundaries.add(segments[i].index)
 
     // Split text nodes at sentence boundaries so ranges align with node edges.
     // Process in reverse order to preserve earlier character positions.

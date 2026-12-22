@@ -81,6 +81,84 @@ const floatOf = (node, offset) => {
     return getComputedStyle(el, '::first-letter').cssFloat === 'none' ? {} : { letter: el }
 }
 
+// Whether a node is not shown though it still has a layout: in a closed
+// <details>, or under `content-visibility: hidden`. A range there keeps the
+// rects it would have if shown. The element that hides its content keeps its
+// own box, so `checkVisibility` holds for it and only fails further down. An
+// element with `display: contents` has no box either, yet its content shows
+// wherever it does.
+const isHidden = node => {
+    const parent = node.parentElement
+    if (!parent?.checkVisibility) return false
+    const skipped = parent.localName === 'details' && !parent.open
+        ? node !== parent.querySelector(':scope > summary')
+        : getComputedStyle(parent).contentVisibility === 'hidden'
+    if (skipped) return true
+    if (parent.checkVisibility()) return false
+    return getComputedStyle(parent).display !== 'contents' || isHidden(parent)
+}
+
+const intersect = (a, b) => ({
+    left: Math.max(a.left, b.left),
+    top: Math.max(a.top, b.top),
+    right: Math.min(a.right, b.right),
+    bottom: Math.min(a.bottom, b.bottom),
+})
+
+// The part of the page where the content of `el` shows, or null for all of it:
+// a box that scrolls, like the frame of a wide table, cuts off the text outside
+// it, which keeps its rects. `clips` holds what was found for each element, as
+// a range can run over thousands of text nodes.
+export const getClip = (el, clips) => {
+    if (!el?.parentElement || el === el.ownerDocument.body) return null
+    if (clips.has(el)) return clips.get(el)
+    const style = getComputedStyle(el)
+    let clip = getClip(el.parentElement, clips)
+    // a box does not cut off what is positioned from an element outside it
+    if (clip && /absolute|fixed/.test(style.position)) clip = getClip(el.offsetParent, clips)
+    if (/auto|scroll/.test(style.overflow)) {
+        // Glyphs can be taller than their line and stick out of a box that has
+        // nothing to scroll to, like a formula in the text. An inline box has
+        // no client size.
+        const slack = parseFloat(style.fontSize) / 2
+        const { clientWidth, clientHeight } = el
+        const x = clientWidth && el.scrollWidth - clientWidth > slack
+        const y = clientHeight && el.scrollHeight - clientHeight > slack
+        if (x || y) {
+            // inside the border and the scrollbars; the box can be scaled
+            const box = el.getBoundingClientRect()
+            const scale = box.width / el.offsetWidth || 1
+            const left = box.left + el.clientLeft * scale
+            const top = box.top + el.clientTop * scale
+            const inner = {
+                left: x ? left : -Infinity,
+                top: y ? top : -Infinity,
+                right: x ? left + clientWidth * scale : Infinity,
+                bottom: y ? top + clientHeight * scale : Infinity,
+            }
+            clip = clip ? intersect(clip, inner) : inner
+        }
+    }
+    clips.set(el, clip)
+    return clip
+}
+
+// For marks drawn at a place across the line, `at` from its start (0) to its
+// end (1): the rects with the edges the line has itself, which the box it
+// scrolls in may have cut, without the lines where that place is out of view.
+const onLine = (rects, writingMode, at) => {
+    const [start, end, size] = writingMode === 'vertical-rl' || writingMode === 'vertical-lr'
+        ? ['left', 'right', 'width'] : ['top', 'bottom', 'height']
+    return rects.flatMap(rect => {
+        const { whole } = rect
+        if (!whole) return [rect]
+        const place = whole[start] + whole[size] * at
+        // a pixel of leeway, as client sizes are rounded
+        return place < rect[start] - 1 || place > rect[end] + 1 ? []
+            : [{ ...rect, [start]: whole[start], [end]: whole[end], [size]: whole[size] }]
+    })
+}
+
 export class Overlayer {
     #svg = createSVGElement('svg')
     #map = new Map()
@@ -198,6 +276,7 @@ export class Overlayer {
             walker.currentNode = before ?? start.parentNode
         }
         const splitRanges = []
+        let lastLine
         for (let node = walker.nextNode(); node && !past; node = walker.nextNode()) {
             const subRange = doc.createRange()
             if (node.nodeType === Node.TEXT_NODE) {
@@ -216,15 +295,38 @@ export class Overlayer {
                 // note's bubble (readest/readest#7800).
                 if (subRange.collapsed) continue
             } else subRange.selectNode(node)
+            // Each word of a PDF line can have a wrapper (see `alignWords` in
+            // pdf.js), but marks and note bubbles are drawn once per line.
+            const line = node.parentElement?.closest('foliate-word')?.parentElement
+            if (line && line === lastLine) {
+                splitRanges.at(-1).setEnd(subRange.endContainer, subRange.endOffset)
+                continue
+            }
+            lastLine = line
             splitRanges.push(subRange)
         }
         return splitRanges.length === 0 ? [range] : splitRanges
     }
     #getRects(range) {
-        const zoom = this.#zoom
+        const docZoom = this.#zoom
+        const scaled = ({ left, top, right, bottom }, zoom = docZoom) => ({
+            left: left * zoom,
+            top: top * zoom,
+            right: right * zoom,
+            bottom: bottom * zoom,
+            width: (right - left) * zoom,
+            height: (bottom - top) * zoom,
+        })
         const root = this.#doc.documentElement.getBoundingClientRect()
         const rects = []
+        const clips = new Map()
         for (const subRange of this.#splitRange(range)) {
+            const { startContainer } = subRange
+            if (isHidden(startContainer.childNodes[subRange.startOffset]
+                ?? startContainer)) continue
+            const clip = getClip(startContainer.nodeType === Node.ELEMENT_NODE
+                ? startContainer : startContainer.parentElement, clips)
+            const frame = clip && scaled(clip)
             // A PDF text layer (pdf.js) sets each run of text in a transparent
             // span as tall as the PDF's glyphs, in whatever font the system
             // gives its generic family. A text rect is as tall as that font's
@@ -234,32 +336,29 @@ export class Overlayer {
             // below (readest/readest#7853). Keep each rect to its span's box.
             // pdf.js sets `data-main-rotation` on every text layer it renders,
             // so a book's own `textLayer` class is left alone.
-            const { startContainer } = subRange
             const box = startContainer.nodeType === Node.TEXT_NODE
                 ? startContainer.parentElement
                     ?.closest('.textLayer[data-main-rotation] span')?.getBoundingClientRect()
                 : null
             const { floated, letter } = box || startContainer.nodeType !== Node.TEXT_NODE
                 ? {} : floatOf(startContainer, subRange.startOffset)
-            for (const [i, textRect] of Array.from(subRange.getClientRects()).entries()) {
-                const rect = box ? {
-                    left: Math.max(textRect.left, box.left),
-                    top: Math.max(textRect.top, box.top),
-                    right: Math.min(textRect.right, box.right),
-                    bottom: Math.min(textRect.bottom, box.bottom),
-                } : textRect
-                const scaled = {
-                    left: rect.left * zoom,
-                    top: rect.top * zoom,
-                    right: rect.right * zoom,
-                    bottom: rect.bottom * zoom,
-                    width: (rect.right - rect.left) * zoom,
-                    height: (rect.bottom - rect.top) * zoom,
-                }
+            // WebKit gives the space that ends a wrapped word a rect of its own
+            const textRects = box && startContainer.parentElement.closest('foliate-word')
+                ? [subRange.getBoundingClientRect()] : Array.from(subRange.getClientRects())
+            for (const [i, textRect] of textRects.entries()) {
+                const whole = scaled(box ? intersect(textRect, box) : textRect)
                 const tag = floated ?? (i === 0 ? letter : undefined)
-                if (tag) scaled.float = tag
-                scaled.page = pageOf(root, scaled)
-                rects.push(scaled)
+                if (tag) whole.float = tag
+                const rect = frame ? intersect(whole, frame) : whole
+                whole.page = pageOf(root, rect)
+                if (!frame) {
+                    rects.push(whole)
+                    continue
+                }
+                if (rect.left >= rect.right || rect.top >= rect.bottom) continue
+                // Marks pad and merge rects, but never paint past the `page`.
+                whole.page = whole.page ? intersect(whole.page, frame) : frame
+                rects.push({ ...whole, ...scaled(rect, 1), whole })
             }
         }
         return rects
@@ -277,13 +376,15 @@ export class Overlayer {
         this.#svg.removeChild(this.#map.get(key).element)
         this.#map.delete(key)
     }
-    redraw() {
+    // Draws all marks again, or only those that reach into `box`
+    redraw(box) {
         for (const obj of this.#map.values()) {
             const { range, draw, options, element } = obj
-            this.#svg.removeChild(element)
+            if (box && !range.intersectsNode(box)) continue
             const rects = this.#getRects(range)
             const el = draw(rects, options)
-            this.#svg.append(el)
+            // in its place, so that the marks stay stacked as they were
+            element.replaceWith(el)
             obj.element = el
             obj.rects = rects
         }
@@ -309,6 +410,7 @@ export class Overlayer {
     }
     static underline(rects, options = {}) {
         const { color = 'red', width: strokeWidth = 2, padding = 0, writingMode } = options
+        rects = onLine(rects, writingMode, 1)
         const g = createSVGElement('g')
         g.setAttribute('fill', color)
         if (writingMode === 'vertical-rl' || writingMode === 'vertical-lr')
@@ -332,6 +434,7 @@ export class Overlayer {
     }
     static strikethrough(rects, options = {}) {
         const { color = 'red', width: strokeWidth = 2, writingMode } = options
+        rects = onLine(rects, writingMode, .5)
         const g = createSVGElement('g')
         g.setAttribute('fill', color)
         if (writingMode === 'vertical-rl' || writingMode === 'vertical-lr')
@@ -358,6 +461,7 @@ export class Overlayer {
     // starting and ending on the centre line, so the pieces of a line meet.
     static squiggly(rects, options = {}) {
         const { color = 'red', width: strokeWidth = 2, padding = 0, writingMode } = options
+        rects = onLine(rects, writingMode, 1)
         const g = createSVGElement('g')
         g.setAttribute('fill', 'none')
         g.setAttribute('stroke', color)
@@ -390,6 +494,7 @@ export class Overlayer {
     static dashedUnderline(rects, options = {}) {
         const { color = 'red', width: strokeWidth = 1, padding = 0, writingMode,
             opacity = 1, dash = [strokeWidth * 2, strokeWidth * 2] } = options
+        rects = onLine(rects, writingMode, 1)
         const g = createSVGElement('g')
         g.style.stroke = color
         g.setAttribute('stroke-opacity', opacity)
@@ -423,7 +528,7 @@ export class Overlayer {
         g.style.opacity = 'var(--overlayer-highlight-opacity, .3)'
         g.style.mixBlendMode = 'var(--overlayer-highlight-blend-mode, normal)'
 
-        const lines = mergeLineRects(rects, vertical)
+        const lines = mergeLineRects(rects.map(rect => rect.whole ?? rect), vertical)
         for (const [index, { left, top, height, width, page }] of lines.entries()) {
             const isFirst = index === 0
             const isLast = index === lines.length - 1

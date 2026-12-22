@@ -520,6 +520,15 @@ export class View extends HTMLElement {
         }, { signal })
         doc.documentElement.addEventListener('mouseleave', () =>
             this.#hoverAnnotation(null), { signal })
+        // A <details> that opens or closes moves the text after it, and
+        // seldom resizes a paginated page, which is what redraws otherwise.
+        // `toggle` does not bubble.
+        doc.addEventListener('toggle', () => overlayer.redraw(), { capture: true, signal })
+        // A box that scrolls in the page, like the frame of a wide table, takes
+        // its text out from under the marks. `scroll` does not bubble.
+        doc.addEventListener('scroll', ({ target }) => {
+            if (target !== doc) overlayer.redraw(target)
+        }, { capture: true, passive: true, signal })
 
         const list = this.#searchResults.get(index)
         if (list) for (const item of list) this.addAnnotation(item)
@@ -628,11 +637,11 @@ export class View extends HTMLElement {
             console.error(`Could not get ${target}`)
         }
     }
-    async prev(distance) {
-        await this.renderer.prev(distance)
+    async prev(distance, options) {
+        await this.renderer.prev(distance, options)
     }
-    async next(distance) {
-        await this.renderer.next(distance)
+    async next(distance, options) {
+        await this.renderer.next(distance, options)
     }
     async pan(dx, dy) {
         await this.renderer.pan(dx, dy)
@@ -739,8 +748,11 @@ export class View extends HTMLElement {
         yield 'done'
     }
     clearSearch() {
+        // Only a rendered section has highlights to remove; resolving each
+        // result's CFI would load the document of every section with one
+        const overlayers = this.renderer.getContents().map(x => x.overlayer).filter(Boolean)
         for (const list of this.#searchResults.values())
-            for (const item of list) this.deleteAnnotation(item)
+            for (const { value } of list) for (const o of overlayers) o.remove(value)
         this.#searchResults.clear()
     }
     async initTTS(granularity = 'word', nodeFilter, highlighter) {
