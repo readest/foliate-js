@@ -95,6 +95,15 @@ export const makeComicBook = async ({ entries, loadBlob, getSize, getComment }, 
         cache.delete(name)
     }
 
+    // A spread, another reader and a scrolling frame can share this image.
+    const trackViews = name => {
+        let views = 0
+        return () => {
+            views++
+            return () => { if (--views === 0) unload(name) }
+        }
+    }
+
     const exts = ['.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp', '.svg', '.jxl', '.avif']
     // Compare paths segment by segment: sorting whole paths as strings puts
     // "Chapter 0060 (2)/001.jpg" before "Chapter 0060/001.jpg" (a space sorts
@@ -146,20 +155,13 @@ export const makeComicBook = async ({ entries, loadBlob, getSize, getComment }, 
         book.metadata.belongsTo = { series }
     }
     book.getCover = () => loadBlob(files[0])
-    book.sections = files.map(name => {
-        let views = 0
-        return {
-            id: name,
-            load: () => load(name),
-            unload: () => unload(name),
-            size: getSize(name),
-            // A spread, another reader and a scrolling frame can share this image.
-            retain() {
-                views++
-                return () => { if (--views === 0) unload(name) }
-            },
-        }
-    })
+    book.sections = files.map(name => ({
+        id: name,
+        retain: trackViews(name),
+        load: () => load(name),
+        unload: () => unload(name),
+        size: getSize(name),
+    }))
     book.toc = files.map(name => ({ label: name, href: name }))
     book.rendition = { layout: 'pre-paginated' }
     book.resolveHref = href => ({ index: book.sections.findIndex(s => s.id === href) })
