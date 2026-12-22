@@ -163,6 +163,16 @@ for (const [name, href, note] of [
     target: 'n1',
     expected: '1 Note one.',
 })
+// A note set before the paragraph that cites it, as side notes are
+await runNote({
+    name: 'note set before the paragraph that cites it',
+    body: `<p id="n1" class="note">1 Note one.</p>
+        <p>Chapter text <sup><a href="#n1">1</a></sup></p>
+        <p id="n2" class="note">2 Note two.</p>
+        <p>More chapter text <sup><a href="#n2">2</a></sup></p>`,
+    target: 'n1',
+    expected: '1 Note one.',
+})
 // A `.note` that isn't a footnote doesn't mark the end of one
 await runNote({
     name: 'note followed by chapter text and a remark',
