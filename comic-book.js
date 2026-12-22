@@ -47,6 +47,7 @@ const readComicInfoXML = async ({ entries, loadBlob }) => {
         identifier: get('Web'),
         series: get('Series'),
         seriesPosition: get('Number'),
+        seriesVolume: get('Volume'),
         seriesTotal: get('Count'),
     }
 }
@@ -139,6 +140,7 @@ export const makeComicBook = async ({ entries, loadBlob, getSize, getComment }, 
         const series = { name: merged.series }
         if (merged.seriesPosition) series.position = merged.seriesPosition
         if (merged.seriesTotal) series.total = merged.seriesTotal
+        if (merged.seriesVolume) series.volume = merged.seriesVolume
         book.metadata.belongsTo = { series }
     }
     book.getCover = () => loadBlob(files[0])
