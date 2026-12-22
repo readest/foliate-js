@@ -74,8 +74,15 @@ const readComicBookInfo = async ({ getComment }) => {
     }
 }
 
+// Pages kept after the last frame showing them is gone, as many as a scrolled
+// strip holds. They are soon asked for again by a turn back, by spreads
+// regrouped around a wide page and by an image viewer going through the pages it
+// listed, and a streamed page would have to be downloaded again.
+const MAX_KEPT_PAGES = 12
+
 export const makeComicBook = async ({ entries, loadBlob, getSize, getComment }, file) => {
     const cache = new Map()
+    const views = new Map()
     let closed = false
     const load = async name => {
         if (cache.has(name)) return cache.get(name).page
@@ -96,12 +103,32 @@ export const makeComicBook = async ({ entries, loadBlob, getSize, getComment }, 
         cache.delete(name)
     }
 
-    // A spread, another reader and a scrolling frame can share this image.
-    const trackViews = name => {
-        let views = 0
+    const trim = kept => {
+        const unseen = [...cache.keys()].filter(name => !views.has(name))
+        for (const name of unseen.slice(0, Math.max(0, unseen.length - kept))) unload(name)
+    }
+
+    // A spread, another reader and a scrolling frame can share this image, so
+    // each holds the page from before it loads until its frame is gone.
+    const retain = name => {
+        views.set(name, (views.get(name) ?? 0) + 1)
         return () => {
-            views++
-            return () => { if (--views === 0) unload(name) }
+            const left = views.get(name) - 1
+            if (left) {
+                views.set(name, left)
+                return
+            }
+            views.delete(name)
+            // The cache is in the order the pages were left.
+            const urls = cache.get(name)
+            if (urls) {
+                cache.delete(name)
+                cache.set(name, urls)
+            }
+            trim(MAX_KEPT_PAGES)
+            // Nothing shows the book: it closed, unless this tick brings the
+            // next frame, as when the spread it opens on is regrouped.
+            if (!views.size) setTimeout(() => { if (!views.size) trim(0) })
         }
     }
 
@@ -159,7 +186,7 @@ export const makeComicBook = async ({ entries, loadBlob, getSize, getComment }, 
     book.getCover = () => loadBlob(files[0])
     book.sections = files.map(name => ({
         id: name,
-        retain: trackViews(name),
+        retain: () => retain(name),
         load: () => load(name),
         unload: () => unload(name),
         size: getSize(name),

@@ -319,6 +319,9 @@ export class FixedLayout extends HTMLElement {
     #isOverflowX = false
     #isOverflowY = false
     #loadingSpreads = new Map()
+    // Frames of spreads that wait for a frame to load. One taken out of the
+    // document never does, so destroy() lets go of their pages.
+    #framingSpreads = new Set()
     #pageTurn = null
     #destroyed = false
     #layoutBox = null
@@ -1087,6 +1090,7 @@ export class FixedLayout extends HTMLElement {
                 }
                 if (this.#regroup(preload) === false) return null
                 if (this.#destroyed || this.#spreads[index] !== spread) return null
+                this.#framingSpreads.add(frames)
                 for (const [side, input] of Object.entries(inputs))
                     Object.assign(frames[side], await this.#createFrame({ ...input, detached: true }))
                 if (this.#destroyed || this.#spreads[index] !== spread) return null
@@ -1094,6 +1098,7 @@ export class FixedLayout extends HTMLElement {
                 this.#touchSpread(key)
                 return frames
             } finally {
+                this.#framingSpreads.delete(frames)
                 if (this.#prerenderedSpreads.get(key) !== frames) this.#discardFrames(frames)
             }
         })()
@@ -1475,6 +1480,10 @@ export class FixedLayout extends HTMLElement {
             // always a load candidate).
             if (!src) { pageData.state = 'error'; return }
 
+            // Torn down with the page from here on: its frame, taken out of the
+            // document, would never load and return here.
+            pageData.release = release
+            release = null
             const frame = await this.#createScrollFrame(pageData, src)
             this.#scrollDrawsPages = !!frame.onZoom
             // Bail if cancelled during frame creation
@@ -1484,8 +1493,6 @@ export class FixedLayout extends HTMLElement {
                 return
             }
 
-            frame.release = release
-            release = null
             pageData.frame = frame
             pageData.state = 'loaded'
             const scrollAnchor = this.#captureScrollModeAnchor()
@@ -1579,8 +1586,9 @@ export class FixedLayout extends HTMLElement {
             const idx = pageData.index
             this.#overlayers.delete(idx)
             pageData.frame.element?.remove()
-            pageData.frame.release?.()
         }
+        pageData.release?.()
+        pageData.release = null
         pageData.frame = null
         pageData.state = 'idle'
         if (!pageData.visible && this.#scrollMounted.delete(pageData)) pageData.el.remove()
@@ -2229,7 +2237,10 @@ export class FixedLayout extends HTMLElement {
                     // zoomed in lands at fit-page and draws again.
                     await Promise.all(this.#render(side, false, frames, this.#scaleFactor))
                 } catch {
-                    if (isStale()) return
+                    // The reader can have turned to the spread while it was
+                    // being drawn: what is on screen stays there.
+                    if (isStale() || targetIndex === this.#index
+                        || targetIndex === this.#pageTurn?.index) return
                     this.#discardFrames(this.#prerenderedSpreads.get(cacheKey))
                     this.#prerenderedSpreads.delete(cacheKey)
                 } finally {
@@ -2280,6 +2291,7 @@ export class FixedLayout extends HTMLElement {
             if (removeOverlays) this.#removeOverlayerForFrame(frame)
             frame.element?.remove()
             frame.release?.()
+            frame.release = null
         }
     }
     #removeOverlayerForFrame(frame) {
@@ -2649,7 +2661,8 @@ export class FixedLayout extends HTMLElement {
                 this.#scrollContainer = null
             }
         }
-        for (const frames of this.#prerenderedSpreads.values()) this.#discardFrames(frames)
+        for (const frames of [...this.#prerenderedSpreads.values(), ...this.#framingSpreads])
+            this.#discardFrames(frames)
         this.#prerenderedSpreads.clear()
         this.#spreadAccessTime.clear()
         this.#overlayers.clear()
