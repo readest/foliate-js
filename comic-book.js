@@ -47,6 +47,7 @@ const readComicInfoXML = async ({ entries, loadBlob }) => {
     return {
         title: get('Title'),
         rtl: get('Manga') === 'YesAndRightToLeft',
+        folder: entry.filename.slice(0, entry.filename.lastIndexOf('/') + 1),
         cover, spreads,
         publisher: get('Publisher'),
         language: get('LanguageISO'),
@@ -154,13 +155,16 @@ export const makeComicBook = async ({ entries, loadBlob, getSize, getComment }, 
         book.metadata.belongsTo = { series }
     }
     if (xml?.rtl) book.dir = 'rtl'
-    book.getCover = () => loadBlob(files[xml?.cover] ?? files[0])
+    // ComicInfo.xml numbers the pages from its own folder: beside one chapter
+    // of several, its numbers don't name pages of the book.
+    const marks = xml && files.every(name => name.startsWith(xml.folder)) ? xml : null
+    book.getCover = () => loadBlob(files[marks?.cover] ?? files[0])
     book.sections = files.map((name, index) => ({
         id: name,
         load: () => load(name),
         unload: () => unload(name),
         size: getSize(name),
-        pageSpread: xml?.spreads.has(index) ? 'center' : undefined,
+        pageSpread: marks?.spreads.has(index) ? 'center' : undefined,
     }))
     book.toc = []
     for (const [index, href] of files.entries()) {
