@@ -57,6 +57,7 @@ const readComicInfoXML = async ({ entries, loadBlob }) => {
         identifier: get('Web'),
         series: get('Series'),
         seriesPosition: get('Number'),
+        seriesVolume: get('Volume'),
         seriesTotal: get('Count'),
     }
 }
@@ -149,6 +150,7 @@ export const makeComicBook = async ({ entries, loadBlob, getSize, getComment }, 
         const series = { name: merged.series }
         if (merged.seriesPosition) series.position = merged.seriesPosition
         if (merged.seriesTotal) series.total = merged.seriesTotal
+        if (merged.seriesVolume) series.volume = merged.seriesVolume
         book.metadata.belongsTo = { series }
     }
     if (xml?.rtl) book.dir = 'rtl'
@@ -160,9 +162,25 @@ export const makeComicBook = async ({ entries, loadBlob, getSize, getComment }, 
         size: getSize(name),
         pageSpread: xml?.spreads.has(index) ? 'center' : undefined,
     }))
-    book.toc = files.map(name => ({ label: name, href: name }))
+    book.toc = []
+    for (const [index, href] of files.entries()) {
+        const split = href.lastIndexOf('/') + 1
+        const page = { label: href.slice(split), href, index }
+        if (!split) {
+            book.toc.push(page)
+            continue
+        }
+        const folder = href.slice(0, split)
+        if (book.toc.at(-1)?.href !== folder)
+            book.toc.push({ label: folder.slice(0, -1), href: folder, index, subitems: [] })
+        book.toc.at(-1).subitems.push(page)
+    }
     book.rendition = { layout: 'pre-paginated' }
-    book.resolveHref = href => ({ index: book.sections.findIndex(s => s.id === href) })
+    book.resolveHref = href => ({
+        index: href?.endsWith?.('/')
+            ? book.toc.find(item => item.href === href)?.index ?? -1
+            : files.indexOf(href),
+    })
     book.splitTOCHref = href => [href, null]
     book.getTOCFragment = doc => doc.documentElement
     book.destroy = () => {

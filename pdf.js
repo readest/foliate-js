@@ -547,6 +547,9 @@ const getRenderDpr = (page, zoom) => {
 // `margin` adds what is just off the screen, in screens on each side.
 const CLIPS = ['auto', 'scroll', 'hidden', 'clip']
 const getParent = el => el.parentElement ?? el.parentNode?.host
+// Where the page starts in its frame: a reader that crops the margins shifts it
+// up and to the left.
+const getPageOrigin = doc => doc.querySelector('#canvas')?.getBoundingClientRect() ?? { left: 0, top: 0 }
 const getVisibleRect = (doc, margin = 0) => {
     const frame = doc.defaultView?.frameElement
     const win = frame?.ownerDocument.defaultView
@@ -569,7 +572,9 @@ const getVisibleRect = (doc, margin = 0) => {
     ;[left, top, right, bottom] = [Math.max(left - x, box.left), Math.max(top - y, box.top),
         Math.min(right + x, box.right), Math.min(bottom + y, box.bottom)]
     if (right <= left || bottom <= top) return null
-    return { box, left, top, right, bottom }
+    const origin = getPageOrigin(doc)
+    return { box: { left: box.left + origin.left, top: box.top + origin.top },
+        left, top, right, bottom }
 }
 
 // The full-page bitmap is held to a budget, so it is coarser than the screen on
@@ -1335,7 +1340,8 @@ const render = async (page, doc, zoom, pageColors) => {
     doc.getImageAt = (x, y) => {
         // At the zoom shown, which is ahead of the bitmap while a redraw waits.
         const shownZoom = stretchedZooms.get(doc) ?? zoom
-        const [dx, dy] = [x, y].map(v => v * renderScale / shownZoom)
+        const origin = getPageOrigin(doc)
+        const [dx, dy] = [x - origin.left, y - origin.top].map(v => v * renderScale / shownZoom)
         const rect = [...imageRects].reverse()
             .find(([x0, y0, x1, y1]) => dx >= x0 && dx < x1 && dy >= y0 && dy < y1)
         if (!rect) return null
