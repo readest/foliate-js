@@ -589,16 +589,24 @@ export class FixedLayout extends HTMLElement {
             scroll-snap-align: start;
             scroll-snap-stop: always;
         }
-        /* The last part of a page shown in parts ends with the page. */
+        /* A page shown in parts has a stop at each end: as one stop taller than
+           the view, a swipe could end anywhere on it. */
+        .whole-pages .scroll-page.in-parts::before,
         .whole-pages .scroll-page.in-parts::after {
             content: '';
             position: absolute;
-            inset: auto 0 0;
+            inset: 0 0 auto;
             height: 1px;
-            scroll-snap-align: end;
+            scroll-snap-align: start;
             scroll-snap-stop: always;
         }
+        .whole-pages .scroll-page.in-parts::after {
+            inset: auto 0 0;
+            scroll-snap-align: end;
+        }
+        .whole-pages .scroll-page.in-parts,
         .whole-pages .scroll-page.out-of-reach,
+        .whole-pages .scroll-page.out-of-reach::before,
         .whole-pages .scroll-page.out-of-reach::after {
             scroll-snap-align: none;
         }
