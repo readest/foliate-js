@@ -36,6 +36,10 @@ const ownsScrollInput = (event, horizontal) => {
 const yieldToFrame = () => document.hidden ? wait(0)
     : new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)))
 
+// Safari, and every browser and web view on iOS. Chromium names AppleWebKit too.
+const isWebKit = () =>
+    /^((?!chrome|android).)*AppleWebKit/i.test(navigator.userAgent) && !window.chrome
+
 // WebKit before Safari 17 (iOS <= 16) resolves the `document.fonts.ready`
 // promise synchronously while purging still-loading `@font-face`s during a
 // style resolver rebuild (CSSFontFaceSet::purge). Script execution is
@@ -1839,7 +1843,7 @@ class View {
     }
     get #zoom() {
         // Safari does not zoom the client rects, while Chrome, Edge and Firefox does
-        if (/^((?!chrome|android).)*AppleWebKit/i.test(navigator.userAgent) && !window.chrome) {
+        if (isWebKit()) {
             return window.getComputedStyle(this.document.body).zoom || 1.0
         }
         return 1.0
@@ -2514,6 +2518,9 @@ export class Paginator extends HTMLElement {
         this.#top = this.#root.getElementById('top')
         this.#background = this.#root.getElementById('background')
         this.#container = this.#root.getElementById('container')
+        // Off, rather than only not trusted, so the strip isn't corrected
+        // twice once WebKit does anchor it (#foldsStripChange)
+        if (isWebKit()) this.#container.style.overflowAnchor = 'none'
         this.#header = this.#root.getElementById('header')
         this.#footer = this.#root.getElementById('footer')
         this.#outer = this.#root.getElementById('outer')
@@ -3027,11 +3034,12 @@ export class Paginator extends HTMLElement {
         this.#syncA11y()
         return view
     }
-    // A view before the primary that grows moves the text in view along the
-    // strip. Scroll anchoring follows that in a horizontal strip (scrollTop),
-    // not in a vertical one (scrollLeft), so fold the growth in there. WebKit
-    // on iOS 16 has no scroll anchoring at all (readest#7896): fold it in for
-    // a horizontal strip there too.
+    // A view before the primary that grows or is dropped moves the text in view
+    // along the strip. Scroll anchoring follows that in a horizontal strip
+    // (scrollTop), not in a vertical one (scrollLeft), so fold the change in
+    // there. WebKit doesn't anchor a horizontal strip either: iOS 16 has no
+    // scroll anchoring at all (readest#7896), and iOS 27 says `auto` but only
+    // anchors a whole document, not an element that scrolls.
     #foldsStripChange() {
         return this.scrolled && this.#views.has(this.#primaryIndex)
             && (this.#vertical || getComputedStyle(this.#container).overflowAnchor !== 'auto')
@@ -3116,10 +3124,9 @@ export class Paginator extends HTMLElement {
         const view = this.#views.get(index)
         if (!view) return
         // Dropping a view before the primary moves the text in view by its
-        // size, and scroll anchoring doesn't follow a vertical strip. Shift by
-        // that size rather than re-anchor: #anchor lags a scroll in progress.
-        const shift = this.scrolled && this.#vertical && index < this.#primaryIndex
-            && this.#views.has(this.#primaryIndex)
+        // size. Where scroll anchoring doesn't follow that, shift by that size
+        // rather than re-anchor: #anchor lags a scroll in progress.
+        const shift = index < this.#primaryIndex && this.#foldsStripChange()
             ? view.element.getBoundingClientRect()[this.sideProp] : 0
         // Shift from the offset before the removal: at the strip end the
         // browser clamps the offset to the shorter strip, which already moved it.
@@ -3132,7 +3139,7 @@ export class Paginator extends HTMLElement {
         this.#endColumns.delete(index)
         this.#textSides.delete(index)
         this.#layOutViewsAfter(index)
-        if (shift) this.containerPosition = position + shift
+        if (shift) this.containerPosition = position + (this.#vertical ? 1 : -1) * shift
         this.#padLastPage()
         this.sections[index]?.unload?.()
     }
