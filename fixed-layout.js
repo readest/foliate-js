@@ -1418,13 +1418,13 @@ export class FixedLayout extends HTMLElement {
         this.#setScrollIframeInteraction(false)
         this.#awaitScrollRest()
     }
-    #awaitScrollRest(last, delay = 150) {
+    #awaitScrollRest(last) {
         if (this.#scrollIdleTimer) clearTimeout(this.#scrollIdleTimer)
         this.#scrollIdleTimer = setTimeout(() => {
             // Pages coming in can hold the scroll events up for longer than
             // that: a turn or a swipe is over when it has stopped moving.
             if (this.#turning || this.#swipeStops) {
-                if (this.scrollTop !== last) return this.#awaitScrollRest(this.scrollTop, 50)
+                if (this.scrollTop !== last) return this.#awaitScrollRest(this.scrollTop)
                 if (this.#turning) this.#scrollToPage(this.#scrollCurrentIndex, undefined, this.#scrollPlacedAt)
             }
             this.#turnStarted = false
