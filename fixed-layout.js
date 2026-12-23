@@ -378,7 +378,9 @@ export class FixedLayout extends HTMLElement {
     #scrolling = false
     // Fit Page in the vertical strip (see #stopsAtPages): whether a swipe stops
     // at the next page now, whether a finger is down, and the wheel gesture.
+    // A swipe goes no further than the pages in its reach.
     #swipeStops = false
+    #swipeReach = [0, Infinity]
     #touching = false
     #turnStarted = false
     #wheelGesture = { time: 0, travel: 0, spent: false }
@@ -596,6 +598,10 @@ export class FixedLayout extends HTMLElement {
             scroll-snap-align: end;
             scroll-snap-stop: always;
         }
+        .whole-pages .scroll-page.out-of-reach,
+        .whole-pages .scroll-page.out-of-reach::after {
+            scroll-snap-align: none;
+        }
         :host([flow="scrolled"][scroll-direction="horizontal"]) .scroll-page {
             left: auto;
             right: auto;
@@ -744,6 +750,7 @@ export class FixedLayout extends HTMLElement {
         // A scroll cancels the pointer with the finger still down, so a swipe
         // is followed by its touch. A tap isn't one: it may turn the page.
         target.addEventListener('touchmove', () => {
+            if (!this.#touching) this.#setSwipeReach()
             this.#touching = true
             this.#setSwipeStops(!this.#manyFingers)
         }, { passive: true })
@@ -1339,6 +1346,24 @@ export class FixedLayout extends HTMLElement {
         if (this.#scrollHorizontal) page.el.style.insetInlineStart = start
         else page.el.style.top = start
         page.el.classList.toggle('in-parts', this.#getPartStops(page.index).length > 0)
+        this.#markSwipeReach(page)
+    }
+    #markSwipeReach({ el, index }) {
+        const [first, last] = this.#swipeReach
+        el.classList.toggle('out-of-reach', index < first || index > last)
+    }
+    // The next part of a page can be so near that the finger lifts past it, and
+    // the browser would go on to the next page: while there is a part to come,
+    // the swipe ends on this one.
+    #setSwipeReach() {
+        if (!this.#scrollMode || !this.#stopsAtPages) return
+        const index = this.#getScrollIndex()
+        const stops = this.#getPartStops(index)
+        this.#swipeReach = [
+            stops.some(stop => stop < this.scrollTop - 1) ? index : 0,
+            stops.some(stop => stop > this.scrollTop + 1) ? index : Infinity,
+        ]
+        for (const page of this.#scrollMounted) this.#markSwipeReach(page)
     }
     // Fit Page in the vertical strip: every page fits the view whole and has it
     // to itself. Pages with no gap between them (Webtoon Mode) are one long
