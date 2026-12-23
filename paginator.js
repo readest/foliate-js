@@ -36,10 +36,6 @@ const ownsScrollInput = (event, horizontal) => {
 const yieldToFrame = () => document.hidden ? wait(0)
     : new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)))
 
-// Safari, and every browser and web view on iOS. Chromium names AppleWebKit too.
-const isWebKit = () =>
-    /^((?!chrome|android).)*AppleWebKit/i.test(navigator.userAgent) && !window.chrome
-
 // WebKit before Safari 17 (iOS <= 16) resolves the `document.fonts.ready`
 // promise synchronously while purging still-loading `@font-face`s during a
 // style resolver rebuild (CSSFontFaceSet::purge). Script execution is
@@ -1843,7 +1839,7 @@ class View {
     }
     get #zoom() {
         // Safari does not zoom the client rects, while Chrome, Edge and Firefox does
-        if (isWebKit()) {
+        if (/^((?!chrome|android).)*AppleWebKit/i.test(navigator.userAgent) && !window.chrome) {
             return window.getComputedStyle(this.document.body).zoom || 1.0
         }
         return 1.0
@@ -2518,9 +2514,11 @@ export class Paginator extends HTMLElement {
         this.#top = this.#root.getElementById('top')
         this.#background = this.#root.getElementById('background')
         this.#container = this.#root.getElementById('container')
-        // Off, rather than only not trusted, so the strip isn't corrected
-        // twice once WebKit does anchor it (#foldsStripChange)
-        if (isWebKit()) this.#container.style.overflowAnchor = 'none'
+        // Off in WebKit, rather than only not trusted, so the strip isn't
+        // corrected twice once WebKit does anchor it (#foldsStripChange).
+        // Chromium names AppleWebKit too, and then Chrome.
+        if (/AppleWebKit(?!.*Chrome)/.test(navigator.userAgent))
+            this.#container.style.overflowAnchor = 'none'
         this.#header = this.#root.getElementById('header')
         this.#footer = this.#root.getElementById('footer')
         this.#outer = this.#root.getElementById('outer')
