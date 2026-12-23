@@ -316,6 +316,9 @@ export class FixedLayout extends HTMLElement {
     #lockedPanX = null
     // Pan handed in through `panX` before there was a page to apply it to.
     #pendingPanX = null
+    // Whether the last page turn went back: a page fitted to the height then
+    // opens at its end (see #entryPanX).
+    #turningBack = false
     #isOverflowX = false
     #isOverflowY = false
     #loadingSpreads = new Map()
@@ -760,6 +763,12 @@ export class FixedLayout extends HTMLElement {
         if (this.#lockedPanX !== null) this.#setLockedPanX(fraction * max)
         else this.scrollLeft = fraction * max
     }
+    // A page fitted to the height is read across, so it opens at the edge the
+    // reader comes in from: where reading starts, or where it ends after a turn
+    // back. As a `panX`.
+    #entryPanX(back = this.#turningBack) {
+        return back !== !!this.rtl ? 1 : 0
+    }
     #setLockedPanX(x) {
         const max = Math.max(0, this.#scrollContainer.offsetWidth - this.clientWidth)
         this.#lockedPanX = clamp(x, 0, max)
@@ -928,6 +937,11 @@ export class FixedLayout extends HTMLElement {
         if (!preview && (target.width ?? blankWidth)) scaleFactor = this.#holdScale(box =>
             this.#fitScale(pages, this.#isPortrait(box), box.width, box.height))
         scale *= scaleFactor
+        // Read before the pages below change size. Under the pan lock a turn
+        // carries the offset over itself.
+        if (!preview && this.#zoom === 'fit-height' && (target.width ?? blankWidth)
+            && !this.#pinchAnchor && !(pageTurn && this.hasAttribute('lock-pan-x')))
+            this.#pendingPanX ??= (pageTurn ? null : this.panX) ?? this.#entryPanX()
 
         const renderPromises = []
         const transform = ({frame, styles}) => {
@@ -1794,6 +1808,7 @@ export class FixedLayout extends HTMLElement {
     }
     #respread(spreadMode) {
         this.cancelPageTurn()
+        this.#turningBack = false
         if (this.#index === -1) return
         const section = this.book.sections[this.index]
         this.#spread(spreadMode)
@@ -1971,10 +1986,13 @@ export class FixedLayout extends HTMLElement {
     async beginPageTurn(forward) {
         if (this.#pageTurn || this.#scrollMode) return false
         this.#syncTurnLayout()
+        const lockedPanX = this.hasAttribute('lock-pan-x') ? this.panX : null
+        const panX = this.#zoom === 'fit-height' ? lockedPanX ?? this.#entryPanX(!forward) : 0
         const turn = {
             outgoing: this.#shownFrames(), incoming: [], saved: [], incomingStyles: [], progress: 0,
             forward, ready: false, committing: false, animations: [],
             style: { position: this.style.position, overflow: this.style.overflow }, scrollLeft: this.scrollLeft, scrollTop: this.scrollTop,
+            panX,
             box: this.getBoundingClientRect(),
         }
         this.#pageTurn = turn
@@ -2008,7 +2026,7 @@ export class FixedLayout extends HTMLElement {
                 frame.element.dataset.pageTurnView = 'outgoing'
             }
             const totalWidth = turn.incoming.reduce((sum, frame) => sum + parseFloat(frame.element.style.width), 0)
-            let x = Math.max(0, (width - totalWidth) / 2)
+            let x = Math.max(0, (width - totalWidth) / 2) - turn.panX * Math.max(0, totalWidth - width)
             for (const frame of turn.incoming) {
                 const w = parseFloat(frame.element.style.width), h = parseFloat(frame.element.style.height)
                 turn.incomingStyles.push({ frame, style: frame.element.style.cssText })
@@ -2112,7 +2130,8 @@ export class FixedLayout extends HTMLElement {
             overflows(turn.incoming.reduce((sum, frame) => sum + parseFloat(frame.element.style.width), 0),
                 this.clientWidth),
             turn.incoming.some(frame => overflows(parseFloat(frame.element.style.height), this.clientHeight)))
-        this.scrollLeft = 0
+        this.#turningBack = !turn.forward
+        this.scrollLeft = turn.panX * (this.scrollWidth - this.clientWidth)
         this.scrollTop = 0
         this.#pageTurn = null
         // A portrait turn shows one page of the spread; its sibling is shown
@@ -2191,7 +2210,7 @@ export class FixedLayout extends HTMLElement {
             // relocation like any other.
             const moved = side != null && side !== this.#side
             if (moved) this.#side = side
-            const rendering = this.#render(side)
+            const rendering = this.#render(side, moved && this.#zoom === 'fit-height')
             if (rendering?.length) await Promise.all(rendering)
             if (moved) this.#reportLocation(reason)
             return
@@ -2362,6 +2381,7 @@ export class FixedLayout extends HTMLElement {
             const { book } = this
             const section = book.sections[resolved.index]
             if (!section) return
+            this.#turningBack = false
             const { index, side } = this.getSpreadOf(section)
             await this.goToSpread(index, side)
         }
@@ -2411,6 +2431,7 @@ export class FixedLayout extends HTMLElement {
             }
             return
         }
+        this.#turningBack = false
         const s = this.rtl ? this.#goLeft() : this.#goRight()
         if (!s) return this.goToSpread(this.#index + 1, this.rtl ? 'right' : 'left', 'page')
     }
@@ -2426,6 +2447,7 @@ export class FixedLayout extends HTMLElement {
             }
             return
         }
+        this.#turningBack = true
         const s = this.rtl ? this.#goRight() : this.#goLeft()
         if (!s) return this.goToSpread(this.#index - 1, this.rtl ? 'left' : 'right', 'page')
     }
