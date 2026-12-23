@@ -2229,7 +2229,7 @@ export class Paginator extends HTMLElement {
     #views = new Map() // Map<sectionIndex, View>
     #viewSizes = new Map() // last measured size of each view, for its growth
     #anchorOnFrameResize = null // { anchor } to restore once the primary's iframe takes a resize
-    #heldThroughResize = null // { anchor, end } to restore if the text reflows again after a resize
+    #heldThroughResize = null // { anchor, text, at } to keep in place if the text reflows again after a resize
     #primaryIndex = -1
     // Internally `index` is a render unit: a whole section, or one chunk of a
     // section too big to render whole. Spine indices only cross the public API.
@@ -3005,11 +3005,9 @@ export class Paginator extends HTMLElement {
                 }
                 const held = this.#heldThroughResize
                 if (held && index <= this.#primaryIndex && held.anchor === this.#anchor) {
-                    const end = this.#primaryEnd()
-                    if (Math.abs(end - held.end) > 0.5) {
-                        held.end = end
-                        this.#scrollToAnchor(held.anchor)
-                    }
+                    const moved = this.#textAt(held.text) - held.at
+                    if (Math.abs(moved) > 0.5)
+                        this.#scrollTo(Math.abs(this.containerPosition) + moved, 'anchor')
                 }
                 // Only the primary view's resize should adjust scroll;
                 // non-primary views (preloaded/adjacent) must not scroll
@@ -3487,9 +3485,11 @@ export class Paginator extends HTMLElement {
         // The app can change the book's rules for the same resize, such as
         // `(orientation: ...)` and vw/vh, and the text then reflows once more
         // under the offset set above. Scroll anchoring doesn't make up for
-        // that, so hold the anchor for the two frames it takes. Paginated,
-        // every expand of the primary anchors again.
-        const held = this.scrolled ? { anchor: this.#anchor, end: this.#primaryEnd() } : null
+        // that, so hold the text in view for the two frames it takes: not the
+        // anchor itself, as a fraction is elsewhere in a section that grew.
+        // Paginated, every expand of the primary anchors again.
+        const text = this.scrolled ? this.#anchorInView() : null
+        const held = text ? { anchor: this.#anchor, text, at: this.#textAt(text) } : null
         this.#heldThroughResize = held
         if (held) requestAnimationFrame(() => requestAnimationFrame(() => {
             if (this.#heldThroughResize === held) this.#heldThroughResize = null
@@ -3497,11 +3497,14 @@ export class Paginator extends HTMLElement {
         this.#stabilizing = stabilizing
         this.dispatchEvent(new Event('stabilized'))
     }
-    // Where the primary view ends in the strip: it moves when that view or one
-    // before it changes size
-    #primaryEnd() {
-        return this.#getViewOffset(this.#primaryIndex)
-            + (this.#primaryView?.element.getBoundingClientRect()[this.sideProp] ?? 0)
+    // How far down the page in view a range or element starts, scrolled.
+    // NaN if it isn't laid out.
+    #textAt(text) {
+        const owner = this.#viewOfAnchor(text)
+        const rect = pageRect(uncollapse(text)?.getClientRects() ?? [])
+        if (!owner || !rect) return NaN
+        return this.#getViewOffset(owner.index) + this.#getRectMapper(owner.view)(rect).left
+            - Math.abs(this.containerPosition)
     }
     // Whether a view's iframe still has the reader's width from before a resize
     #frameWidthStale(view) {
