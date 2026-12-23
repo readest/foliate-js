@@ -913,6 +913,7 @@ export class FixedLayout extends HTMLElement {
         // let the browser clamp it. #showSpread hands over its own snapshot:
         // by the time a page turn reaches us its frame swap has already
         // clamped the live value to 0 (#5976).
+        const keepPanX = this.#pannedX !== null
         const pannedX = this.#pannedX ?? this.scrollLeft
         if (!preview) this.#pannedX = null
         const frames = preview ?? { left: this.#left, right: this.#right, center: this.#center }
@@ -940,7 +941,7 @@ export class FixedLayout extends HTMLElement {
         // Read before the pages below change size. Under the pan lock a turn
         // carries the offset over itself.
         if (!preview && this.#zoom === 'fit-height' && (target.width ?? blankWidth)
-            && !this.#pinchAnchor && !(pageTurn && this.hasAttribute('lock-pan-x')))
+            && !this.#pinchAnchor && !(pageTurn && keepPanX))
             this.#pendingPanX ??= (pageTurn ? null : this.panX) ?? this.#entryPanX()
 
         const renderPromises = []
@@ -1163,7 +1164,8 @@ export class FixedLayout extends HTMLElement {
         // width, so the browser clamps the scroll offset to 0 before #render()
         // gets to read it. Under the horizontal pan lock that offset is the
         // one thing the page turn has to preserve, so snapshot it first.
-        if (this.hasAttribute('lock-pan-x')) this.#pannedX = this.scrollLeft
+        // A page that had nothing to pan leaves no offset to preserve.
+        if (this.hasAttribute('lock-pan-x') && this.panX !== null) this.#pannedX = this.scrollLeft
         // Fixed, as a hidden page drawn at another zoom would otherwise widen
         // what this one can scroll.
         Array.from(this.#root.children).forEach(child => {
