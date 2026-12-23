@@ -592,8 +592,11 @@ export class FixedLayout extends HTMLElement {
             scroll-snap-align: start;
             scroll-snap-stop: always;
         }
-        /* A page shown in parts has a stop at each end: as one stop taller than
-           the view, a swipe could end anywhere on it. */
+        /* A page taller than the view has a stop at each end too. A swipe can
+           end anywhere on it, but not on one shown in parts, which has only
+           those. */
+        .whole-pages .scroll-page.tall::before,
+        .whole-pages .scroll-page.tall::after,
         .whole-pages .scroll-page.in-parts::before,
         .whole-pages .scroll-page.in-parts::after {
             content: '';
@@ -603,6 +606,7 @@ export class FixedLayout extends HTMLElement {
             scroll-snap-align: start;
             scroll-snap-stop: always;
         }
+        .whole-pages .scroll-page.tall::after,
         .whole-pages .scroll-page.in-parts::after {
             inset: auto 0 0;
             scroll-snap-align: end;
@@ -1363,12 +1367,14 @@ export class FixedLayout extends HTMLElement {
     #placeScrollPage(page) {
         const scale = this.#scrollPageScale(page)
         const start = `${this.#scrollLayout.starts[page.index]}px`
+        const isTall = this.#getLengthLeft(page.index) > 1
         Object.assign(page.el.style, {
             width: `${page.vpWidth * scale}px`,
             height: `${this.#fitsScrollPages ? this.#scrollLayout.sizes[page.index] : page.vpHeight * scale}px`,
         })
         if (this.#scrollHorizontal) page.el.style.insetInlineStart = start
         else page.el.style.top = start
+        page.el.classList.toggle('tall', isTall)
         page.el.classList.toggle('in-parts', this.#getPartStops(page.index).length > 0)
         this.#markSwipeReach(page)
     }
@@ -1376,16 +1382,24 @@ export class FixedLayout extends HTMLElement {
         const [first, last] = this.#swipeReach
         el.classList.toggle('out-of-reach', index < first || index > last)
     }
-    // The next part of a page can be so near that the finger lifts past it, and
-    // the browser would go on to the next page: while there is a part to come,
-    // the swipe ends on this one.
+    // What a page zoomed taller than the view has more than it can show at once.
+    #getLengthLeft(index) {
+        return this.#scrollLayout.sizes[index] - this.clientHeight
+    }
+    // The next part of a page, or its end, can be so near that the finger lifts
+    // past it, and the browser would go on to the next page: while there is
+    // more of the page to come, the swipe ends on this one. A few px are not
+    // more: the last swipe can have come to rest that far off its stop.
     #setSwipeReach() {
         if (!this.#scrollMode || !this.#stopsAtPages) return
         const index = this.#getScrollIndex()
-        const stops = this.#getPartStops(index)
+        const start = this.#scrollLayout.starts[index]
+        const left = this.#getLengthLeft(index)
+        const parts = this.#getPartStops(index)
+        const stops = parts.length || left <= 1 ? parts : [start, start + left]
         this.#swipeReach = [
-            stops.some(stop => stop < this.scrollTop - 1) ? index : 0,
-            stops.some(stop => stop > this.scrollTop + 1) ? index : Infinity,
+            stops.some(stop => stop < this.scrollTop - 5) ? index : 0,
+            stops.some(stop => stop > this.scrollTop + 5) ? index : Infinity,
         ]
         for (const page of this.#scrollMounted) this.#markSwipeReach(page)
     }
