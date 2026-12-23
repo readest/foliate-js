@@ -46,6 +46,50 @@ const startRender = (page, params) => {
     return task
 }
 
+// A reader can show a page as parts of it, one below the other, such as the
+// halves of a double page: `doc.pageParts`, set when the page loads, lists the
+// `left`, `top`, `width` and `height` of each in the page's points, and the `y`
+// it goes to. The bitmap is drawn that way, and what lies over the page is moved
+// with the part it is on, in the same order in the DOM, so selections, CFIs and
+// Read Aloud are those of the whole page.
+const getPartsSize = (parts, scale) => ({
+    width: Math.max(...parts.map(part => part.width)) * scale,
+    height: Math.max(...parts.map(part => part.y + part.height)) * scale,
+})
+
+// Draw a page into a canvas, at `x`, `y` in it
+const drawPage = (page, parts, canvasContext, scale, x = 0, y = 0) => {
+    const start = (x, y) => startRender(page, { canvasContext,
+        viewport: page.getViewport({ scale, offsetX: x, offsetY: y }) })
+    if (!parts) return start(x, y)
+    let task, cancelled
+    const draw = async () => {
+        for (const part of parts) {
+            if (cancelled) throw new Error('Rendering cancelled')
+            canvasContext.save()
+            canvasContext.beginPath()
+            canvasContext.rect(x, y + part.y * scale, part.width * scale, part.height * scale)
+            canvasContext.clip()
+            task = start(x - part.left * scale, y + (part.y - part.top) * scale)
+            await task.promise.finally(() => canvasContext.restore())
+        }
+    }
+    const promise = draw()
+    return { promise, task, cancel: () => {
+        cancelled = true
+        task.cancel()
+    } }
+}
+
+// Move an element over the page, whose middle is at `x`, with the part it is on
+const moveWithPart = (el, parts, x) => {
+    const far = ({ left, width }) => Math.max(left - x, x - left - width)
+    const { left, top, y } = parts.reduce((a, b) => far(b) < far(a) ? b : a)
+    const scaled = points => `calc(${points}px * var(--total-scale-factor))`
+    el.style.marginLeft = scaled(-left)
+    el.style.marginTop = scaled(y - top)
+}
+
 const DC_NS = 'http://purl.org/dc/elements/1.1/'
 const RDF_NS = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#'
 const XMP_NS = 'http://ns.adobe.com/xap/1.0/'
@@ -668,9 +712,8 @@ const updateDetail = async (doc, margin = 0) => {
         pointerEvents: 'none',
     })
     element.append(canvas)
-    const viewport = page.getViewport({ scale: zoom * dpr,
-        offsetX: -left * dpr, offsetY: -top * dpr })
-    const task = startRender(page, { canvasContext: canvas.getContext('2d'), viewport })
+    const task = drawPage(page, doc.pageParts, canvas.getContext('2d'), zoom * dpr,
+        -left * dpr, -top * dpr)
     const right = left + canvas.width / dpr, bottom = top + canvas.height / dpr
     const pending = { source, dpr, element, canvas, task, left, top, right, bottom }
     pendingDetails.set(doc, pending)
@@ -1266,6 +1309,9 @@ const render = async (page, doc, zoom, pageColors, signal) => {
     // box, the text layer and the annotation layer (all in display coordinates).
     const renderViewport = page.getViewport({ scale: renderScale })
     const displayViewport = page.getViewport({ scale: zoom })
+    const parts = doc.pageParts
+    const bitmapSize = parts ? getPartsSize(parts, renderScale) : renderViewport
+    const displaySize = parts ? getPartsSize(parts, zoom) : displayViewport
 
     // Until the page is drawn again, show its last bitmap at the new size.
     const shown = doc.querySelector('#canvas canvas')
@@ -1274,8 +1320,8 @@ const render = async (page, doc, zoom, pageColors, signal) => {
         dropDetail(doc)
         detailSources.set(doc, null)
         stretchedZooms.set(doc, zoom)
-        shown.style.width = `${displayViewport.width}px`
-        shown.style.height = `${displayViewport.height}px`
+        shown.style.width = `${displaySize.width}px`
+        shown.style.height = `${displaySize.height}px`
         if (!await waitToRedraw(doc)) return
         if (renderGenerations.get(doc) !== generation || !doc.defaultView) {
             forget()
@@ -1295,24 +1341,24 @@ const render = async (page, doc, zoom, pageColors, signal) => {
     // #6928). A clamped render dpr can't map 1:1, so its integer-truncated bitmap
     // is scaled to the un-truncated display size.
     if (renderDpr === devicePixelRatio) {
-        canvas.width = Math.ceil(renderViewport.width - 1e-3)
-        canvas.height = Math.ceil(renderViewport.height - 1e-3)
+        canvas.width = Math.ceil(bitmapSize.width - 1e-3)
+        canvas.height = Math.ceil(bitmapSize.height - 1e-3)
         canvas.style.width = `${canvas.width / renderDpr}px`
         canvas.style.height = `${canvas.height / renderDpr}px`
     } else {
-        canvas.width = renderViewport.width
-        canvas.height = renderViewport.height
-        canvas.style.width = `${displayViewport.width}px`
-        canvas.style.height = `${displayViewport.height}px`
+        canvas.width = bitmapSize.width
+        canvas.height = bitmapSize.height
+        canvas.style.width = `${displaySize.width}px`
+        canvas.style.height = `${displaySize.height}px`
     }
     const colorMatrix = pageColors && getPageColorMatrix(pageColors)
     let renderTask, operatorList
 
     try {
         const canvasContext = canvas.getContext('2d')
-        renderTask = startRender(page, { canvasContext, viewport: renderViewport })
+        renderTask = drawPage(page, parts, canvasContext, renderScale)
         activeRenderTasks.set(doc, renderTask)
-        operatorList = getRenderOperatorList(page, renderTask)
+        operatorList = getRenderOperatorList(page, renderTask.task ?? renderTask)
         await renderTask.promise
     } catch {
         // Render was cancelled or failed — release canvas bitmap memory
@@ -1328,8 +1374,17 @@ const render = async (page, doc, zoom, pageColors, signal) => {
     }
 
     const imageRects = operatorList ? getImageRects(operatorList, renderViewport.transform) : []
-    const keptImageRects = colorMatrix && pageColors.keepImages
-        ? getKeptImageRects(imageRects, canvas.width, canvas.height) : []
+    let keptImageRects = colorMatrix && pageColors.keepImages
+        ? getKeptImageRects(imageRects, ...(parts ? [renderViewport.width, renderViewport.height]
+            : [canvas.width, canvas.height])) : []
+    if (parts) keptImageRects = parts.flatMap(part => {
+        const [left, top, right, bottom, y] = [part.left, part.top, part.left + part.width,
+            part.top + part.height, part.y - part.top].map(v => v * renderScale)
+        return keptImageRects
+            .map(([x0, y0, x1, y1]) => [Math.max(x0, left) - left, Math.max(y0, top) + y,
+                Math.min(x1, right) - left, Math.min(y1, bottom) + y])
+            .filter(([x0, y0, x1, y1]) => x1 > x0 && y1 > y0)
+    })
     if (colorMatrix) applyPageColors(canvas, colorMatrix, keptImageRects)
 
     // Bail out if a newer render has started or iframe was removed
@@ -1365,7 +1420,11 @@ const render = async (page, doc, zoom, pageColors, signal) => {
         // At the zoom shown, which is ahead of the bitmap while a redraw waits.
         const shownZoom = stretchedZooms.get(doc) ?? zoom
         const origin = getPageOrigin(doc)
-        const [dx, dy] = [x - origin.left, y - origin.top].map(v => v * renderScale / shownZoom)
+        const [px, py] = [x - origin.left, y - origin.top].map(v => v / shownZoom)
+        const part = parts?.find(part => py >= part.y && py < part.y + part.height)
+        if (parts && !part) return null
+        const [dx, dy] = [px + (part?.left ?? 0), py + (part ? part.top - part.y : 0)]
+            .map(v => v * renderScale)
         const rect = [...imageRects].reverse()
             .find(([x0, y0, x1, y1]) => dx >= x0 && dx < x1 && dy >= y0 && dy < y1)
         if (!rect) return null
@@ -1411,6 +1470,18 @@ const render = async (page, doc, zoom, pageColors, signal) => {
             return
         }
         built.building = false
+        if (parts) {
+            doc.documentElement.toggleAttribute('data-page-parts', true)
+            const { width, height } = getPartsSize(parts, 1)
+            container.style.setProperty('--parts-width', `${width}px`)
+            container.style.setProperty('--parts-height', `${height}px`)
+            const viewport = page.getViewport({ scale: 1 })
+            items.forEach(({ transform: [a, b, , , x, y], width }, i) => {
+                const half = width / 2 / Math.hypot(a, b) || 0
+                const [middle] = viewport.convertToViewportPoint(x + a * half, y + b * half)
+                moveWithPart(textLayer.textDivs[i], parts, middle)
+            })
+        }
         if (operatorList) alignWords(items, textLayer.textDivs,
             getGlyphs(operatorList, page.commonObjs), zoom * devicePixelRatio, fontScale)
     }
@@ -1460,6 +1531,11 @@ const render = async (page, doc, zoom, pageColors, signal) => {
     await new pdfjsLib.AnnotationLayer({ page, viewport: displayViewport, div, linkService }).render({
         annotations: await page.getAnnotations(),
     })
+    if (parts) for (const el of div.children) {
+        const { left, width } = el.style
+        moveWithPart(el, parts, (parseFloat(left) + parseFloat(width) / 2) / 100
+            * displayViewport.width / zoom)
+    }
 }
 
 const renderPage = async (page, getImageBlob, signal) => {
@@ -1497,6 +1573,19 @@ const renderPage = async (page, getImageBlob, signal) => {
         }
         ${textLayerBuilderCSS}
         ${annotationLayerBuilderCSS}
+        /* The text and links of a page shown in parts go past its own box, and
+           the space between them has to take a drag there too. */
+        [data-page-parts] :is(.textLayer, .annotationLayer) {
+            overflow: visible;
+        }
+        [data-page-parts] .textLayer::before,
+        [data-page-parts] .textLayer.selecting .endOfContent {
+            content: '';
+            position: absolute;
+            inset: 0 auto auto 0;
+            width: calc(var(--parts-width) * var(--total-scale-factor));
+            height: calc(var(--parts-height) * var(--total-scale-factor));
+        }
         </style>
         <div id="canvas"></div>
         <div class="textLayer"></div>
