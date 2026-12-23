@@ -6384,8 +6384,14 @@ export class Paginator extends HTMLElement {
         // In scrolled mode onExpand leaves the scroll offset alone, so a
         // restyle that reflows the text (a font size change) would keep the
         // offset and lose the text in view. Re-anchor to it once reflowed.
+        // While the page is where the last anchoring left it, hold that anchor,
+        // as a resize does: the range in view can start a line before it, and
+        // taking that each time moves the place back a line per restyle.
         const restyled = this.#primaryView
-        const visible = this.scrolled && restyled ? this.#getVisibleRange()?.range : null
+        const held = this.#anchoredAt != null
+            && Math.abs(this.containerPosition - this.#anchoredAt) < 1
+        const visible = !this.scrolled || !restyled ? null
+            : held ? this.#anchorInView() : this.#getVisibleRange()?.range
         const sizeBefore = visible ? restyled.element.getBoundingClientRect()[this.sideProp] : 0
         const reflows = []
         for (const [, view] of this.#views) {
@@ -6400,7 +6406,7 @@ export class Paginator extends HTMLElement {
         }
         if (visible) Promise.all(reflows).then(() => {
             if (!this.scrolled || this.#primaryView !== restyled
-                || !visible.startContainer.isConnected) return
+                || !(visible.startContainer ?? visible).isConnected) return
             const size = restyled.element.getBoundingClientRect()[this.sideProp]
             if (Math.abs(size - sizeBefore) > 0.5) this.#scrollToAnchor(visible)
         })
