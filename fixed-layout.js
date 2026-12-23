@@ -587,6 +587,15 @@ export class FixedLayout extends HTMLElement {
             scroll-snap-align: start;
             scroll-snap-stop: always;
         }
+        /* The last part of a page shown in parts ends with the page. */
+        .whole-pages .scroll-page.in-parts::after {
+            content: '';
+            position: absolute;
+            inset: auto 0 0;
+            height: 1px;
+            scroll-snap-align: end;
+            scroll-snap-stop: always;
+        }
         :host([flow="scrolled"][scroll-direction="horizontal"]) .scroll-page {
             left: auto;
             right: auto;
@@ -1329,6 +1338,7 @@ export class FixedLayout extends HTMLElement {
         })
         if (this.#scrollHorizontal) page.el.style.insetInlineStart = start
         else page.el.style.top = start
+        page.el.classList.toggle('in-parts', this.#getPartStops(page.index).length > 0)
     }
     // Fit Page in the vertical strip: every page fits the view whole and has it
     // to itself. Pages with no gap between them (Webtoon Mode) are one long
@@ -1343,9 +1353,25 @@ export class FixedLayout extends HTMLElement {
     get #stopsAtPages() {
         return this.#fitsScrollPages && !this.hasAttribute('free-scroll')
     }
+    // Where Fit Page stops on a page shown in parts, one below the other
+    // (`doc.pageParts`): at each part, unless one is zoomed taller than the view.
+    #getPartStops(index) {
+        const page = this.#scrollPages[index]
+        if (!page.parts || !this.#fitsScrollPages) return []
+        const scale = this.#scrollPageScale(page)
+        if (page.parts.some(part => part.height * scale > this.clientHeight + 1)) return []
+        const start = this.#scrollLayout.starts[index]
+        const end = start + this.#scrollLayout.sizes[index] - this.clientHeight
+        return page.parts.map(part => Math.min(start + part.y * scale, end))
+    }
+    // What Fit Page fits into the view: the page, or each part of it.
+    #getFitHeight(page) {
+        return page.parts ? Math.max(...page.parts.map(part => part.height)) : page.vpHeight
+    }
     // Scale fitting a page to the strip's cross axis, or whole into the view.
     #scrollPageScale(page) {
-        const fitsHeight = this.clientHeight / page.vpHeight
+        const fitsHeight = this.clientHeight
+            / (this.#fitsScrollPages ? this.#getFitHeight(page) : page.vpHeight)
         const fitsWidth = this.clientWidth / page.vpWidth
         return (this.#scrollHorizontal ? fitsHeight
             : this.#fitsScrollPages ? Math.min(fitsWidth, fitsHeight) : fitsWidth) * this.#scaleFactor
@@ -1459,17 +1485,23 @@ export class FixedLayout extends HTMLElement {
         return this.#turnStarted && this.#scrollPlacedAt !== null
             && Math.abs(this.#scrollPlacedAt - this.scrollTop) >= 1
     }
-    // Rest on a whole page, or anywhere on one zoomed taller than the view.
+    // Rest on a whole page or part of one, or anywhere on one zoomed taller than
+    // the view.
     #restOnScrollPage(index, behavior) {
         const { starts, sizes } = this.#scrollLayout
-        const pos = clamp(this.scrollTop, starts[index], starts[index] + sizes[index] - this.clientHeight)
+        const isOff = pos => Math.abs(pos - this.scrollTop)
+        const stops = this.#getPartStops(index)
+        const pos = stops.length ? stops.reduce((a, b) => isOff(b) < isOff(a) ? b : a)
+            : clamp(this.scrollTop, starts[index], starts[index] + sizes[index] - this.clientHeight)
         if (Math.abs(pos - this.scrollTop) >= 1) this.#scrollToPage(index, behavior, pos)
     }
     // Go on by a page, after what is left to show of one zoomed taller than the
     // view. A turn during the last one goes on from the page that is headed for.
     #turnScrollPage(step, distance = this.clientHeight) {
         const { index, pos, end, left } = this.#leftOfScrollPage(step)
-        if (left > 1) this.#scrollToPage(index, 'smooth', pos + step * Math.min(left, distance))
+        const stops = this.#getPartStops(index).filter(stop => (stop - pos) * step > 1)
+        if (stops.length) this.#scrollToPage(index, 'smooth', stops.at(step > 0 ? 0 : -1))
+        else if (left > 1) this.#scrollToPage(index, 'smooth', pos + step * Math.min(left, distance))
         else if (this.#scrollPages[index + step])
             this.#scrollToPage(index + step, 'smooth', step > 0 ? undefined : end(index - 1))
     }
@@ -1491,7 +1523,8 @@ export class FixedLayout extends HTMLElement {
         const gesture = this.#wheelGesture
         gesture.time = now
         const step = Math.sign(e.deltaY)
-        if (this.#leftOfScrollPage(step).left > 1) {
+        const { index, left } = this.#leftOfScrollPage(step)
+        if (left > 1 && !this.#getPartStops(index).length) {
             gesture.spent = true
             this.#scrollPlacedAt = null
             return
@@ -1671,6 +1704,7 @@ export class FixedLayout extends HTMLElement {
                 || frame.height !== pageData.vpHeight)) {
                 pageData.vpWidth = frame.width
                 pageData.vpHeight = frame.height
+                pageData.parts = frame.iframe?.contentDocument.pageParts
                 // Under a pinch that would move the pages away from the
                 // fingers; its end lays them out.
                 if (!this.#pinch) this.#layoutScrollPages()
@@ -1775,7 +1809,8 @@ export class FixedLayout extends HTMLElement {
         // Every page fits the strip's cross axis, so that length stands in for
         // the fit scale. Fit Page has a scale per page.
         const page = this.#fitsScrollPages && this.#scrollPages[index]
-        this.#holdScale(box => page ? Math.min(box.width / page.vpWidth, box.height / page.vpHeight)
+        this.#holdScale(box => page
+            ? Math.min(box.width / page.vpWidth, box.height / this.#getFitHeight(page))
             : this.#scrollHorizontal ? box.height : box.width)
         // A pinch commit restores the spot under the fingers (both axes) so the
         // zoom lands exactly where the live preview showed it; every other
