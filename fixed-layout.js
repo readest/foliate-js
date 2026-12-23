@@ -294,7 +294,7 @@ export const applyOverlayerViewBox = (frame, overlayer) => {
 }
 
 export class FixedLayout extends HTMLElement {
-    static observedAttributes = ['zoom', 'scale-factor', 'spread', 'flow', 'scroll-gap', 'scroll-direction', 'lock-pan-x']
+    static observedAttributes = ['zoom', 'scale-factor', 'spread', 'flow', 'scroll-gap', 'scroll-direction', 'scroll-zoom', 'free-scroll', 'lock-pan-x']
     #root = this.attachShadow({ mode: 'open' })
     #observer = new ResizeObserver(() => this.#render())
     #spreads
@@ -349,6 +349,8 @@ export class FixedLayout extends HTMLElement {
     // any still loading or loaded (detaching an iframe would unload it).
     #scrollMounted = new Set()
     #scrollLayout = layoutScrollPages({ sizes: [], gap: 0, overlap: 0 })
+    // Length of the pages across the scroll axis.
+    #scrollCross = 0
     #scrollContainer = null
     #scrollLoadGen = new Map()
     // Live rendered-canvas cap. Each PDF page canvas is sized to the on-screen
@@ -374,6 +376,12 @@ export class FixedLayout extends HTMLElement {
     // when idle so a page that finishes loading mid-scroll can't flip its iframe
     // interactive and let its own pointer handlers hijack the native scroll.
     #scrolling = false
+    // Fit Page in the vertical strip (see #stopsAtPages): whether a swipe stops
+    // at the next page now, whether a finger is down, and the wheel gesture.
+    #swipeStops = false
+    #touching = false
+    #turnStarted = false
+    #wheelGesture = { time: 0, travel: 0, spent: false }
     // The live pinch: where it began and the box of the pages then, in view
     // coordinates. In scroll mode it also suppresses page load/eviction so the
     // placeholder layout (and thus scrollTop) can't drift mid-pinch, which would
@@ -571,6 +579,14 @@ export class FixedLayout extends HTMLElement {
         :host([flow="scrolled"]) .scroll-page iframe {
             pointer-events: none;
         }
+        /* Fit Page: a page smaller than the view sits in the middle of it, and
+           a swipe stops at every page (#setSwipeStops). */
+        .whole-pages .scroll-page {
+            display: grid;
+            align-content: center;
+            scroll-snap-align: start;
+            scroll-snap-stop: always;
+        }
         :host([flow="scrolled"][scroll-direction="horizontal"]) .scroll-page {
             left: auto;
             right: auto;
@@ -616,7 +632,13 @@ export class FixedLayout extends HTMLElement {
                 }
                 break
             case 'scroll-gap':
+            case 'scroll-zoom':
                 if (this.#scrollContainer) this.#renderScrollMode()
+                break
+            case 'free-scroll':
+                this.#setSwipeStops(false)
+                if (this.#scrollContainer && this.#stopsAtPages)
+                    this.#restOnScrollPage(this.#getScrollIndex(), 'smooth')
                 break
             case 'lock-pan-x':
                 this.#applyPanLockToFrames()
@@ -710,6 +732,19 @@ export class FixedLayout extends HTMLElement {
         }
         target.addEventListener('pointerup', lift)
         target.addEventListener('pointercancel', lift)
+        // A scroll cancels the pointer with the finger still down, so a swipe
+        // is followed by its touch. A tap isn't one: it may turn the page.
+        target.addEventListener('touchmove', () => {
+            this.#touching = true
+            this.#setSwipeStops(!this.#manyFingers)
+        }, { passive: true })
+        const release = e => {
+            if (e.touches.length) return
+            this.#touching = false
+            if (this.#swipeStops) this.#awaitScrollRest()
+        }
+        target.addEventListener('touchend', release)
+        target.addEventListener('touchcancel', release)
     }
     // Hand the horizontal offset between the host's scrollLeft and the strip's
     // translate as the lock's overflow-x rule turns on or off, so the page
@@ -1241,7 +1276,7 @@ export class FixedLayout extends HTMLElement {
             // passive: false because a translated tick must preventDefault so the
             // (no-op) native vertical scroll cannot also fire elastic overscroll.
             this.addEventListener('wheel', this.#handleScrollWheel, { passive: false })
-        }
+        } else this.addEventListener('wheel', this.#handleTurnWheel, { passive: false })
     }
     // Mount the pages within ~2 viewports of the viewport and flag them
     // visible, giving the ~400 ms-per-page render enough lead time to finish
@@ -1249,6 +1284,13 @@ export class FixedLayout extends HTMLElement {
     // frame. #scheduleScrollPages decides what to actually load (nearest
     // first, bounded concurrency) and evict.
     #updateScrollWindow() {
+        // WebKit counts the stops, and goes to another page when one before it
+        // comes or goes: a swipe leaves the pages be while it has the next one.
+        if (this.#swipeStops) {
+            const index = this.#getScrollIndex()
+            const near = this.#scrollPages.slice(Math.max(0, index - 1), index + 2)
+            if (near.every(page => this.#scrollMounted.has(page))) return
+        }
         const view = this.#scrollViewLength()
         const pos = this.#scrollProgression()
         const [from, to] = findScrollPageRange(this.#scrollLayout, pos - 2 * view, pos + 3 * view)
@@ -1283,16 +1325,30 @@ export class FixedLayout extends HTMLElement {
         const start = `${this.#scrollLayout.starts[page.index]}px`
         Object.assign(page.el.style, {
             width: `${page.vpWidth * scale}px`,
-            height: `${page.vpHeight * scale}px`,
+            height: `${this.#fitsScrollPages ? this.#scrollLayout.sizes[page.index] : page.vpHeight * scale}px`,
         })
         if (this.#scrollHorizontal) page.el.style.insetInlineStart = start
         else page.el.style.top = start
     }
-    // Scale fitting a page to the strip's cross axis.
+    // Fit Page in the vertical strip: every page fits the view whole and has it
+    // to itself. Pages with no gap between them (Webtoon Mode) are one long
+    // picture, with no page to fit.
+    get #fitsScrollPages() {
+        return !this.#scrollHorizontal
+            && this.getAttribute('scroll-zoom') === 'fit-page'
+            && this.getAttribute('scroll-gap') !== '0'
+    }
+    // Then the strip also moves a page at a time, unless the reader is moving
+    // it on its own (`free-scroll`), as auto scroll does.
+    get #stopsAtPages() {
+        return this.#fitsScrollPages && !this.hasAttribute('free-scroll')
+    }
+    // Scale fitting a page to the strip's cross axis, or whole into the view.
     #scrollPageScale(page) {
-        return this.#scrollHorizontal
-            ? (this.clientHeight / page.vpHeight) * this.#scaleFactor
-            : (this.clientWidth / page.vpWidth) * this.#scaleFactor
+        const fitsHeight = this.clientHeight / page.vpHeight
+        const fitsWidth = this.clientWidth / page.vpWidth
+        return (this.#scrollHorizontal ? fitsHeight
+            : this.#fitsScrollPages ? Math.min(fitsWidth, fitsHeight) : fitsWidth) * this.#scaleFactor
     }
     // Recompute where every page sits, size the strip, and move the mounted
     // pages into place. The gap scales with the zoom so the committed layout
@@ -1300,8 +1356,12 @@ export class FixedLayout extends HTMLElement {
     // gaps included.
     #layoutScrollPages() {
         const horizontal = this.#scrollHorizontal
-        const sizes = this.#scrollPages.map(page =>
-            (horizontal ? page.vpWidth : page.vpHeight) * this.#scrollPageScale(page))
+        const { clientWidth, clientHeight } = this
+        const wholePages = this.#fitsScrollPages
+        const sizes = this.#scrollPages.map(page => {
+            const size = (horizontal ? page.vpWidth : page.vpHeight) * this.#scrollPageScale(page)
+            return wholePages ? Math.max(size, clientHeight) : size
+        })
         const gap = parseFloat(scrollGapToCss(this.getAttribute('scroll-gap')) ?? 4)
         this.#scrollLayout = layoutScrollPages({
             sizes,
@@ -1309,9 +1369,23 @@ export class FixedLayout extends HTMLElement {
             overlap: computeScrollPageOverlap({ gap, devicePixelRatio: window.devicePixelRatio || 1 }),
         })
         const total = `${this.#scrollLayout.total}px`
-        const cross = `${(horizontal ? this.clientHeight : this.clientWidth) * this.#scaleFactor}px`
+        // Whole pages can all be narrower than the view: the widest counts.
+        this.#scrollCross = wholePages
+            ? this.#scrollPages.reduce((max, page) => Math.max(max, page.vpWidth * this.#scrollPageScale(page)), 0)
+            : (horizontal ? clientHeight : clientWidth) * this.#scaleFactor
+        const cross = `${this.#scrollCross}px`
+        const middle = wholePages && ((this.#lockedPanX ?? this.scrollLeft) + clientWidth / 2)
+            / this.#scrollContainer.offsetWidth
+        this.#scrollContainer.classList.toggle('whole-pages', wholePages)
         this.#scrollContainer.style.width = horizontal ? total : cross
         this.#scrollContainer.style.height = horizontal ? cross : total
+        if (wholePages) {
+            // They sit in the middle of the strip, however wide the widest one
+            // is: what is in the middle of the view stays there.
+            const x = middle * this.#scrollContainer.offsetWidth - clientWidth / 2
+            if (this.#lockedPanX !== null) this.#setLockedPanX(x)
+            else this.scrollLeft = x
+        }
         for (const page of this.#scrollMounted) this.#placeScrollPage(page)
     }
     // Load the nearest visible idle pages and evict the farthest off-screen ones,
@@ -1329,7 +1403,9 @@ export class FixedLayout extends HTMLElement {
             maxConcurrent: this.#scrollDrawsPages ? 1 : this.#scrollMaxConcurrent,
             loadingCount: this.#scrollLoadingCount,
         })
-        for (const index of evict) this.#teardownScrollPage(this.#scrollPages[index])
+        // See #updateScrollWindow.
+        if (!this.#swipeStops)
+            for (const index of evict) this.#teardownScrollPage(this.#scrollPages[index])
         for (const index of load) this.#loadScrollPage(this.#scrollPages[index])
     }
     #handleScrollEvent = () => {
@@ -1340,14 +1416,92 @@ export class FixedLayout extends HTMLElement {
         this.#updateScrollWindow()
         this.#scrolling = true
         this.#setScrollIframeInteraction(false)
+        this.#awaitScrollRest()
+    }
+    #awaitScrollRest(last, delay = 150) {
         if (this.#scrollIdleTimer) clearTimeout(this.#scrollIdleTimer)
         this.#scrollIdleTimer = setTimeout(() => {
+            // Pages coming in can hold the scroll events up for longer than
+            // that: a turn or a swipe is over when it has stopped moving.
+            if (this.#turning || this.#swipeStops) {
+                if (this.scrollTop !== last) return this.#awaitScrollRest(this.scrollTop, 50)
+                if (this.#turning) this.#scrollToPage(this.#scrollCurrentIndex, undefined, this.#scrollPlacedAt)
+            }
+            this.#turnStarted = false
+            const scrolled = this.#scrolling
             this.#scrolling = false
             this.#setScrollIframeInteraction(true)
+            if (!this.#touching) {
+                this.#setSwipeStops(false)
+                if (this.#stopsAtPages && !this.#pinch)
+                    this.#restOnScrollPage(this.#getScrollIndex(), 'smooth')
+            }
             // Report location only after scroll settles to avoid
             // expensive React re-renders on every frame
-            this.#reportScrollLocation()
+            if (scrolled) this.#reportScrollLocation()
         }, 150)
+    }
+    // Let the browser stop a swipe at the next page. Only until it has: the
+    // pages around it come, go and change size at rest (see #updateScrollWindow).
+    #setSwipeStops(on) {
+        on &&= this.#scrollMode && this.#stopsAtPages
+        if (on === this.#swipeStops) return
+        this.#swipeStops = on
+        this.style.scrollSnapType = on ? 'y mandatory' : ''
+        if (on) this.#scrollPlacedAt = null
+        if (!on && this.#scrollContainer) {
+            this.#updateScrollWindow()
+            this.#scheduleScrollPages()
+        }
+    }
+    // Whether a turn of Fit Page is still on its way to its page.
+    get #turning() {
+        return this.#turnStarted && this.#scrollPlacedAt !== null
+            && Math.abs(this.#scrollPlacedAt - this.scrollTop) >= 1
+    }
+    // Rest on a whole page, or anywhere on one zoomed taller than the view.
+    #restOnScrollPage(index, behavior) {
+        const { starts, sizes } = this.#scrollLayout
+        const pos = clamp(this.scrollTop, starts[index], starts[index] + sizes[index] - this.clientHeight)
+        if (Math.abs(pos - this.scrollTop) >= 1) this.#scrollToPage(index, behavior, pos)
+    }
+    // Go on by a page, after what is left to show of one zoomed taller than the
+    // view. A turn during the last one goes on from the page that is headed for.
+    #turnScrollPage(step, distance = this.clientHeight) {
+        const { index, pos, end, left } = this.#leftOfScrollPage(step)
+        if (left > 1) this.#scrollToPage(index, 'smooth', pos + step * Math.min(left, distance))
+        else if (this.#scrollPages[index + step])
+            this.#scrollToPage(index + step, 'smooth', step > 0 ? undefined : end(index - 1))
+    }
+    #leftOfScrollPage(step) {
+        const { starts, sizes } = this.#scrollLayout
+        const placed = this.#scrollPlacedAt
+        const index = placed === null ? this.#getScrollIndex() : this.#scrollCurrentIndex
+        const pos = placed ?? this.scrollTop
+        const end = index => starts[index] + sizes[index] - this.clientHeight
+        return { index, pos, end, left: step > 0 ? end(index) - pos : pos - starts[index] }
+    }
+    // One wheel gesture turns one page: a notch, or a trackpad swipe with the
+    // momentum after it. One that scrolled a page taller than the view ends
+    // with that page.
+    #handleTurnWheel = e => {
+        if (!this.#stopsAtPages || e.ctrlKey || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return
+        const now = performance.now()
+        if (now - this.#wheelGesture.time > 200) this.#wheelGesture = { travel: 0, spent: false }
+        const gesture = this.#wheelGesture
+        gesture.time = now
+        const step = Math.sign(e.deltaY)
+        if (this.#leftOfScrollPage(step).left > 1) {
+            gesture.spent = true
+            this.#scrollPlacedAt = null
+            return
+        }
+        e.preventDefault()
+        // Lines count as 40 px. Less than 30 px is a brush of the trackpad.
+        gesture.travel += e.deltaY * (e.deltaMode ? 40 : 1)
+        if (gesture.spent || Math.abs(gesture.travel) < 30) return
+        gesture.spent = true
+        this.#turnScrollPage(step)
     }
     #handleScrollWheel = e => {
         const delta = computeScrollWheelDelta({
@@ -1377,6 +1531,7 @@ export class FixedLayout extends HTMLElement {
             ? this.#scrollCurrentIndex : this.#getScrollIndex()
         this.removeEventListener('scroll', this.#handleScrollEvent)
         this.removeEventListener('wheel', this.#handleScrollWheel)
+        this.removeEventListener('wheel', this.#handleTurnWheel)
         if (this.#scrollIdleTimer) {
             clearTimeout(this.#scrollIdleTimer)
             this.#scrollIdleTimer = null
@@ -1509,7 +1664,8 @@ export class FixedLayout extends HTMLElement {
 
             pageData.frame = frame
             pageData.state = 'loaded'
-            const scrollAnchor = this.#captureScrollModeAnchor()
+            // A turn of Fit Page still on its way goes on to its page.
+            const scrollAnchor = this.#turning ? null : this.#captureScrollModeAnchor()
             // Update dimensions from actual page viewport
             if (frame.width && frame.height && (frame.width !== pageData.vpWidth
                 || frame.height !== pageData.vpHeight)) {
@@ -1561,11 +1717,12 @@ export class FixedLayout extends HTMLElement {
                 // pans) keep this a no-op wherever native handling still
                 // applies — so the translated scroll can never stack on a
                 // native one either.
+                doc.addEventListener('wheel', this.#handleTurnWheel, { passive: false })
                 doc.addEventListener('wheel', e => {
                     // A pinch (ctrl+wheel) doesn't scroll, so nothing would
                     // settle to give the pages their input back, and the rest
                     // of the gesture would miss them.
-                    if (e.ctrlKey) return
+                    if (e.ctrlKey || e.defaultPrevented) return
                     this.#setScrollIframeInteraction(false)
                     const delta = computeScrollWheelDelta({
                         deltaX: e.deltaX, deltaY: e.deltaY, ctrlKey: e.ctrlKey,
@@ -1612,9 +1769,14 @@ export class FixedLayout extends HTMLElement {
         // room from the border box, and pages that fill it overflow sideways.
         const { clientWidth: hostWidth, clientHeight: hostHeight } = this
         if (!this.#scrollContainer || !(this.#scrollHorizontal ? hostHeight : hostWidth)) return
+        // The page being read. The position can't tell: it is still the old
+        // layout's, and the size of the view may already be the new one.
+        const index = this.#scrollCurrentIndex
         // Every page fits the strip's cross axis, so that length stands in for
-        // the fit scale.
-        this.#holdScale(box => this.#scrollHorizontal ? box.height : box.width)
+        // the fit scale. Fit Page has a scale per page.
+        const page = this.#fitsScrollPages && this.#scrollPages[index]
+        this.#holdScale(box => page ? Math.min(box.width / page.vpWidth, box.height / page.vpHeight)
+            : this.#scrollHorizontal ? box.height : box.width)
         // A pinch commit restores the spot under the fingers (both axes) so the
         // zoom lands exactly where the live preview showed it; every other
         // re-render keeps the reader's vertical position via the top anchor.
@@ -1631,6 +1793,8 @@ export class FixedLayout extends HTMLElement {
         this.#applyPendingPanX()
         if (this.#pinchAnchor) this.#restorePinchAnchor(hostWidth, hostHeight)
         else this.#restoreScrollModeAnchor(scrollAnchor)
+        if (this.#stopsAtPages && index >= 0)
+            this.#restOnScrollPage(scrollAnchor ? index : this.#getScrollIndex())
         this.#updateScrollWindow()
         // After a pinch, which holds page loads back, also when that left the
         // window as it was.
@@ -1697,8 +1861,9 @@ export class FixedLayout extends HTMLElement {
         const [index] = findScrollPageRange(this.#scrollLayout, mid, mid)
         return Math.min(index, this.#scrollPages.length - 1)
     }
-    #scrollToPage(index, behavior) {
-        const start = this.#scrollLayout.starts[index] ?? 0
+    #scrollToPage(index, behavior, start = this.#scrollLayout.starts[index] ?? 0) {
+        // The pages a jump needs come in with it (see #updateScrollWindow).
+        this.#setSwipeStops(false)
         if (behavior) this.scrollTo(this.#scrollHorizontal
             ? { left: this.rtl ? -start : start, behavior }
             : { top: start, behavior })
@@ -1706,6 +1871,7 @@ export class FixedLayout extends HTMLElement {
             this.#setScrollProgression(start)
             this.#updateScrollWindow()
         }
+        this.#turnStarted = this.#fitsScrollPages && behavior === 'smooth'
         this.#scrollCurrentIndex = index
         this.#scrollPlacedAt = Math.min(start,
             Math.max(0, this.#scrollTotalLength() - this.#scrollViewLength()))
@@ -2406,7 +2572,8 @@ export class FixedLayout extends HTMLElement {
             if (this.#scrollHorizontal) {
                 const d = distance || this.clientWidth
                 this.scrollBy({ left: this.rtl ? -d : d, behavior: 'smooth' })
-            } else {
+            } else if (this.#fitsScrollPages) this.#turnScrollPage(1, distance)
+            else {
                 this.scrollBy({ top: distance || this.clientHeight, behavior: 'smooth' })
             }
             return
@@ -2421,7 +2588,8 @@ export class FixedLayout extends HTMLElement {
             if (this.#scrollHorizontal) {
                 const d = distance || this.clientWidth
                 this.scrollBy({ left: this.rtl ? d : -d, behavior: 'smooth' })
-            } else {
+            } else if (this.#fitsScrollPages) this.#turnScrollPage(-1, distance)
+            else {
                 this.scrollBy({ top: -(distance || this.clientHeight), behavior: 'smooth' })
             }
             return
@@ -2570,11 +2738,11 @@ export class FixedLayout extends HTMLElement {
     #scrollStripBox({ left, top, right, bottom }) {
         const { total } = this.#scrollLayout
         if (this.#scrollHorizontal) {
-            const inset = (bottom - top - this.clientHeight * this.#scaleFactor) / 2
+            const inset = (bottom - top - this.#scrollCross) / 2
             const x = this.rtl ? right - total : left
             return { left: x, right: x + total, top: top + inset, bottom: bottom - inset }
         }
-        const inset = (right - left - this.clientWidth * this.#scaleFactor) / 2
+        const inset = (right - left - this.#scrollCross) / 2
         return { left: left + inset, right: right - inset, top, bottom: top + total }
     }
     // The paginated pages on screen. Portrait shows one page of a spread and
@@ -2659,6 +2827,7 @@ export class FixedLayout extends HTMLElement {
         if (this.#scrollMode) {
             this.removeEventListener('scroll', this.#handleScrollEvent)
             this.removeEventListener('wheel', this.#handleScrollWheel)
+            this.removeEventListener('wheel', this.#handleTurnWheel)
             if (this.#scrollIdleTimer) {
                 clearTimeout(this.#scrollIdleTimer)
                 this.#scrollIdleTimer = null
