@@ -2229,6 +2229,7 @@ export class Paginator extends HTMLElement {
     #views = new Map() // Map<sectionIndex, View>
     #viewSizes = new Map() // last measured size of each view, for its growth
     #anchorOnFrameResize = null // { anchor } to restore once the primary's iframe takes a resize
+    #heldThroughResize = null // { anchor, end } to restore if the text reflows again after a resize
     #primaryIndex = -1
     // Internally `index` is a render unit: a whole section, or one chunk of a
     // section too big to render whole. Spine indices only cross the public API.
@@ -3002,6 +3003,14 @@ export class Paginator extends HTMLElement {
                     // A jump or a scroll since that render set its own anchor.
                     if (anchor === this.#anchor) this.#scrollToAnchor(anchor)
                 }
+                const held = this.#heldThroughResize
+                if (held && index <= this.#primaryIndex && held.anchor === this.#anchor) {
+                    const end = this.#primaryEnd()
+                    if (Math.abs(end - held.end) > 0.5) {
+                        held.end = end
+                        this.#scrollToAnchor(held.anchor)
+                    }
+                }
                 // Only the primary view's resize should adjust scroll;
                 // non-primary views (preloaded/adjacent) must not scroll
                 if (this.#filling || this.#stabilizing || this.scrolled) return
@@ -3475,8 +3484,24 @@ export class Paginator extends HTMLElement {
             }))
         }
         if (kept) frame.addEventListener('resize', forgetOnWidth, { once: true })
+        // The app can change the book's rules for the same resize, such as
+        // `(orientation: ...)` and vw/vh, and the text then reflows once more
+        // under the offset set above. Scroll anchoring doesn't make up for
+        // that, so hold the anchor for the two frames it takes. Paginated,
+        // every expand of the primary anchors again.
+        const held = this.scrolled ? { anchor: this.#anchor, end: this.#primaryEnd() } : null
+        this.#heldThroughResize = held
+        if (held) requestAnimationFrame(() => requestAnimationFrame(() => {
+            if (this.#heldThroughResize === held) this.#heldThroughResize = null
+        }))
         this.#stabilizing = stabilizing
         this.dispatchEvent(new Event('stabilized'))
+    }
+    // Where the primary view ends in the strip: it moves when that view or one
+    // before it changes size
+    #primaryEnd() {
+        return this.#getViewOffset(this.#primaryIndex)
+            + (this.#primaryView?.element.getBoundingClientRect()[this.sideProp] ?? 0)
     }
     // Whether a view's iframe still has the reader's width from before a resize
     #frameWidthStale(view) {
@@ -6384,8 +6409,14 @@ export class Paginator extends HTMLElement {
         // In scrolled mode onExpand leaves the scroll offset alone, so a
         // restyle that reflows the text (a font size change) would keep the
         // offset and lose the text in view. Re-anchor to it once reflowed.
+        // While the page is where the last anchoring left it, hold that anchor,
+        // as a resize does: the range in view can start a line before it, and
+        // taking that each time moves the place back a line per restyle.
         const restyled = this.#primaryView
-        const visible = this.scrolled && restyled ? this.#getVisibleRange()?.range : null
+        const held = this.#anchoredAt != null
+            && Math.abs(this.containerPosition - this.#anchoredAt) < 1
+        const visible = !this.scrolled || !restyled ? null
+            : held ? this.#anchorInView() : this.#getVisibleRange()?.range
         const sizeBefore = visible ? restyled.element.getBoundingClientRect()[this.sideProp] : 0
         const reflows = []
         for (const [, view] of this.#views) {
@@ -6400,7 +6431,7 @@ export class Paginator extends HTMLElement {
         }
         if (visible) Promise.all(reflows).then(() => {
             if (!this.scrolled || this.#primaryView !== restyled
-                || !visible.startContainer.isConnected) return
+                || !(visible.startContainer ?? visible).isConnected) return
             const size = restyled.element.getBoundingClientRect()[this.sideProp]
             if (Math.abs(size - sizeBefore) > 0.5) this.#scrollToAnchor(visible)
         })
