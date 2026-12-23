@@ -668,7 +668,7 @@ export class FixedLayout extends HTMLElement {
             case 'free-scroll':
                 this.#setSwipeStops(false)
                 if (this.#scrollContainer && this.#stopsAtPages)
-                    this.#restOnScrollPage(this.#getScrollIndex(), 'smooth')
+                    this.#restOnScrollPage(this.#getScrollIndex(), this.#turnBehavior)
                 break
             case 'lock-pan-x':
                 this.#applyPanLockToFrames()
@@ -1523,7 +1523,7 @@ export class FixedLayout extends HTMLElement {
             if (!this.#touching) {
                 this.#setSwipeStops(false)
                 if (this.#stopsAtPages && !this.#pinch)
-                    this.#restOnScrollPage(this.#getScrollIndex(), 'smooth')
+                    this.#restOnScrollPage(this.#getScrollIndex(), this.#turnBehavior)
             }
             // Report location only after scroll settles to avoid
             // expensive React re-renders on every frame
@@ -1563,10 +1563,10 @@ export class FixedLayout extends HTMLElement {
     #turnScrollPage(step, distance = this.clientHeight) {
         const { index, pos, end, left } = this.#leftOfScrollPage(step)
         const stops = this.#getPartStops(index).filter(stop => (stop - pos) * step > 1)
-        if (stops.length) this.#scrollToPage(index, 'smooth', stops.at(step > 0 ? 0 : -1))
-        else if (left > 1) this.#scrollToPage(index, 'smooth', pos + step * Math.min(left, distance))
+        if (stops.length) this.#scrollToPage(index, this.#turnBehavior, stops.at(step > 0 ? 0 : -1))
+        else if (left > 1) this.#scrollToPage(index, this.#turnBehavior, pos + step * Math.min(left, distance))
         else if (this.#scrollPages[index + step])
-            this.#scrollToPage(index + step, 'smooth', step > 0 ? undefined : end(index - 1))
+            this.#scrollToPage(index + step, this.#turnBehavior, step > 0 ? undefined : end(index - 1))
     }
     #leftOfScrollPage(step) {
         const { starts, sizes } = this.#scrollLayout
@@ -1958,6 +1958,10 @@ export class FixedLayout extends HTMLElement {
         const mid = this.#scrollProgression() + this.#scrollViewLength() / 2
         const [index] = findScrollPageRange(this.#scrollLayout, mid, mid)
         return Math.min(index, this.#scrollPages.length - 1)
+    }
+    // An e-ink screen draws each step of a smooth scroll, and smears.
+    get #turnBehavior() {
+        return this.hasAttribute('eink') ? 'instant' : 'smooth'
     }
     #scrollToPage(index, behavior, start = this.#scrollLayout.starts[index] ?? 0) {
         // The pages a jump needs come in with it (see #updateScrollWindow).
@@ -2675,10 +2679,10 @@ export class FixedLayout extends HTMLElement {
         if (this.#scrollMode) {
             if (this.#scrollHorizontal) {
                 const d = distance || this.clientWidth
-                this.scrollBy({ left: this.rtl ? -d : d, behavior: 'smooth' })
+                this.scrollBy({ left: this.rtl ? -d : d, behavior: this.#turnBehavior })
             } else if (this.#fitsScrollPages) this.#turnScrollPage(1, distance)
             else {
-                this.scrollBy({ top: distance || this.clientHeight, behavior: 'smooth' })
+                this.scrollBy({ top: distance || this.clientHeight, behavior: this.#turnBehavior })
             }
             return
         }
@@ -2692,10 +2696,10 @@ export class FixedLayout extends HTMLElement {
         if (this.#scrollMode) {
             if (this.#scrollHorizontal) {
                 const d = distance || this.clientWidth
-                this.scrollBy({ left: this.rtl ? d : -d, behavior: 'smooth' })
+                this.scrollBy({ left: this.rtl ? d : -d, behavior: this.#turnBehavior })
             } else if (this.#fitsScrollPages) this.#turnScrollPage(-1, distance)
             else {
-                this.scrollBy({ top: -(distance || this.clientHeight), behavior: 'smooth' })
+                this.scrollBy({ top: -(distance || this.clientHeight), behavior: this.#turnBehavior })
             }
             return
         }
@@ -2707,13 +2711,13 @@ export class FixedLayout extends HTMLElement {
         this.#selectToken = null
         if (!this.#scrollMode) return
         const currentIndex = this.#getScrollIndex()
-        this.#scrollToPage(Math.min(currentIndex + 1, this.#scrollPages.length - 1), 'smooth')
+        this.#scrollToPage(Math.min(currentIndex + 1, this.#scrollPages.length - 1), this.#turnBehavior)
     }
     prevSection() {
         this.#selectToken = null
         if (!this.#scrollMode) return
         const currentIndex = this.#getScrollIndex()
-        this.#scrollToPage(Math.max(currentIndex - 1, 0), 'smooth')
+        this.#scrollToPage(Math.max(currentIndex - 1, 0), this.#turnBehavior)
     }
     async pan(dx, dy) {
         if (this.#scrollMode) {

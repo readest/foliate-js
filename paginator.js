@@ -2514,6 +2514,11 @@ export class Paginator extends HTMLElement {
         this.#top = this.#root.getElementById('top')
         this.#background = this.#root.getElementById('background')
         this.#container = this.#root.getElementById('container')
+        // Off in WebKit, rather than only not trusted, so the strip isn't
+        // corrected twice once WebKit does anchor it (#foldsStripChange).
+        // Chromium names AppleWebKit too, and then Chrome.
+        if (/AppleWebKit(?!.*Chrome)/.test(navigator.userAgent))
+            this.#container.style.overflowAnchor = 'none'
         this.#header = this.#root.getElementById('header')
         this.#footer = this.#root.getElementById('footer')
         this.#outer = this.#root.getElementById('outer')
@@ -3027,11 +3032,12 @@ export class Paginator extends HTMLElement {
         this.#syncA11y()
         return view
     }
-    // A view before the primary that grows moves the text in view along the
-    // strip. Scroll anchoring follows that in a horizontal strip (scrollTop),
-    // not in a vertical one (scrollLeft), so fold the growth in there. WebKit
-    // on iOS 16 has no scroll anchoring at all (readest#7896): fold it in for
-    // a horizontal strip there too.
+    // A view before the primary that grows or is dropped moves the text in view
+    // along the strip. Scroll anchoring follows that in a horizontal strip
+    // (scrollTop), not in a vertical one (scrollLeft), so fold the change in
+    // there. WebKit doesn't anchor a horizontal strip either: iOS 16 has no
+    // scroll anchoring at all (readest#7896), and iOS 27 says `auto` but only
+    // anchors a whole document, not an element that scrolls.
     #foldsStripChange() {
         return this.scrolled && this.#views.has(this.#primaryIndex)
             && (this.#vertical || getComputedStyle(this.#container).overflowAnchor !== 'auto')
@@ -3116,10 +3122,9 @@ export class Paginator extends HTMLElement {
         const view = this.#views.get(index)
         if (!view) return
         // Dropping a view before the primary moves the text in view by its
-        // size, and scroll anchoring doesn't follow a vertical strip. Shift by
-        // that size rather than re-anchor: #anchor lags a scroll in progress.
-        const shift = this.scrolled && this.#vertical && index < this.#primaryIndex
-            && this.#views.has(this.#primaryIndex)
+        // size. Where scroll anchoring doesn't follow that, shift by that size
+        // rather than re-anchor: #anchor lags a scroll in progress.
+        const shift = index < this.#primaryIndex && this.#foldsStripChange()
             ? view.element.getBoundingClientRect()[this.sideProp] : 0
         // Shift from the offset before the removal: at the strip end the
         // browser clamps the offset to the shorter strip, which already moved it.
@@ -3132,7 +3137,7 @@ export class Paginator extends HTMLElement {
         this.#endColumns.delete(index)
         this.#textSides.delete(index)
         this.#layOutViewsAfter(index)
-        if (shift) this.containerPosition = position + shift
+        if (shift) this.containerPosition = position + (this.#vertical ? 1 : -1) * shift
         this.#padLastPage()
         this.sections[index]?.unload?.()
     }
