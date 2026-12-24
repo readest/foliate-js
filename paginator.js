@@ -3136,6 +3136,19 @@ export class Paginator extends HTMLElement {
         const putOff = () => view.contentPages ? null : view.relayout
         return view.rendered ? putOff() : view.loading.then(putOff)
     }
+    // What a turn back onto a spread waits for, or null: the view it starts
+    // in, or where that one starts with a blank page, the view before, whose
+    // last page goes there
+    #untilSpreadLaidOut(spread) {
+        const start = spread * this.size
+        const views = this.#sortedViews
+        const at = views.findIndex(([index]) => index === this.#viewAt(start))
+        if (at < 0) return null
+        const [index, view] = views[at]
+        const before = view.leadPages && this.#getViewOffset(index) >= start - 1
+            ? views[at - 1]?.[1] : null
+        return this.#untilLaidOut(view) ?? (before && this.#untilLaidOut(before))
+    }
     // Hide off-screen pre-loaded views from the accessibility tree so
     // screen-reader swipe-next does not wander into them (which would land
     // several pages into the next section instead of its first paragraph).
@@ -3871,11 +3884,11 @@ export class Paginator extends HTMLElement {
         // laid out yet (readest#9008). Back on the page, wait for it as a key
         // turn does, then turn (readest#8798). It lays out once the settle is
         // over. A touch, a turn or a jump made meanwhile drops the swipe.
-        const view = dir ? null : this.#views.get(this.#viewAt(page * this.size))
-        const loading = dir ? (this.#filling || this.#prevPreloading) && this.#fillToWaitFor(dir)
-            || dir < 0 && this.columnCount > 1 && this.#prevToPreload() != null
+        const toLoad = dir ?? (page < base && this.#hasPageToLoad(page) ? -1 : null)
+        const loading = toLoad ? (this.#filling || this.#prevPreloading) && this.#fillToWaitFor(toLoad)
+            || toLoad < 0 && this.columnCount > 1 && this.#prevToPreload() != null
             && this.#loadSpreadBefore()
-            : page < base && view && this.#untilLaidOut(view)
+            : page < base && this.#untilSpreadLaidOut(page)
         if (loading) {
             if (this.#vertical) this.#settleDrag(true)
             else this.#scrollTo(this.#scrollBounds[0], 'snap')
@@ -5345,13 +5358,19 @@ export class Paginator extends HTMLElement {
             await this.#loadAdjacentSection(index, { keepPage: true, count })
         }
     }
+    // Whether the first page of a spread is blank only until the section before
+    // loads. The place saved on it would be that of its second page.
+    #hasPageToLoad(spread) {
+        return spread === 0 && this.columnCount > 1
+            && !!this.#sortedViews[0]?.[1].leadPages && this.#prevToPreload() != null
+    }
     // For a turn back past the views loaded, the sections that fill the spread
     // before the page, loaded without moving it. A jump into the last of them
     // would start a spread there, beside the page the turn leaves.
     async #loadSpreadBefore() {
         const count = this.#goToCount
         for (let index, tried; count === this.#goToCount
-            && (this.#currentPage < 1 || this.#sortedViews[0]?.[1].leadPages)
+            && (this.#currentPage < 1 || this.#hasPageToLoad(this.#currentPage - 1))
             && (index = this.#prevToPreload()) != null && index !== tried;) {
             tried = index
             await this.#loadAdjacentSection(index, { needed: true, keepPage: true, count })
@@ -6154,6 +6173,7 @@ export class Paginator extends HTMLElement {
         // straight to the previous section
         if (page < 0) return this.#adjacentIndex(-1,
             this.#sortedViews[0]?.[0] ?? this.#primaryIndex) == null ? undefined : true
+        if (this.#hasPageToLoad(page)) return true
         return this.#scrollToPage(page, 'page', true)
     }
     #scrollNext(distance) {
@@ -6267,21 +6287,14 @@ export class Paginator extends HTMLElement {
         // A section loaded before the page is blank until it renders, and one
         // page long until laid out: wait for it rather than turn onto that page
         if (prev && !this.scrolled) {
-            const offset = (this.#currentPage - 1) * this.size
-            for (const [index, view] of this.#sortedViews) {
-                const start = this.#getViewOffset(index)
-                if (offset >= start - 1
-                    && offset < start + view.element.getBoundingClientRect()[this.sideProp] - 1) {
-                    const laidOut = this.#untilLaidOut(view)
-                    if (laidOut) {
-                        this.#turnNeedsLayout = true
-                        try {
-                            await this.#whileLoading(laidOut)
-                        } finally {
-                            this.#turnNeedsLayout = false
-                        }
-                    }
-                    break
+            const laidOut = this.#currentPage > 0
+                && this.#untilSpreadLaidOut(this.#currentPage - 1)
+            if (laidOut) {
+                this.#turnNeedsLayout = true
+                try {
+                    await this.#whileLoading(laidOut)
+                } finally {
+                    this.#turnNeedsLayout = false
                 }
             }
         }
