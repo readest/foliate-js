@@ -27,18 +27,34 @@ const getAlphabet = el => {
 // digit need listing; the segmenter never breaks before a lowercase word.
 const endsWithAbbreviation = /[\s.](?:Mrs?|Ms|Dr|Prof|Rev|St|Mt|Jr|Sr|No|Vol|Ch|Fig|pp?|[A-Z])\.\s*$/
 
-// Romanian ones. Those in the second list are words too, or follow a number
-// (din cap., 30 sec.), so they only count before a number.
-const endsWithRomanianAbbreviation = /(?:^|[^\p{L}\p{N}])(?:[Dd]l|[Dd]na|[Dd]ra|[Ss]f|[Pp]rof|[Uu]niv|[Ii]ng|[Aa]rh|[Aa]v|[Cc]ol|[Ll]t|[Ss]tr|[Bb]d|[Jj]ud|[Cc]om|[ȘşŞș]os|Gh|[ȘŞ]t|Al|Ed|[Aa]lin)\.\s*$/u
-const endsWithRomanianLabel = /(?:^|[^\p{L}\p{N}])(?:[Nn]r|[Pp]ag|[Pp]g|[Cc]ap|[Vv]ol|[Ff]ig|[Aa]rt|[Ss]ec|[Bb]l|[Ss]c|[Ee]t|[Aa]p)\.\s*$/u
-const startsWithNumber = /^(?:\d|(?:[IVXL]|[IVXLCDM]{2,})(?![\p{L}\p{N}]))/u
+// More of them for one language, under its ISO 639 code: to cover another
+// language, add its entry. A word listed in lowercase also matches capitalised.
+const words = str => new Set(str.split(' '))
+const abbreviationsByLang = {
+    ro: {
+        always: words('dl dna dra dr sf prof univ ing arh av col lt str bd jud com șos şos Gh Șt Şt Al Ed'),
+        // Also words or names, or units after a number, which can end a
+        // sentence (din cap., Alin., 30 sec.): merged only into a number
+        beforeNumber: words('nr pag pg cap vol fig art alin sec bl sc et ap'),
+    },
+}
+const lastWordBeforeDot = /(?:^|[^\p{L}\p{N}])(\p{L}+)\.\s*$/u
+// 12, XII or (2)
+const startsWithNumber = /^\(?(?:\d|(?:[IVXL]|[IVXLCDM]{2,})(?![\p{L}\p{N}]))/u
 
-const isRomanian = lang => /^(?:ro|ron|rum)(?:-|$)/i.test(lang ?? '')
-
-// Whether a segment ends in an abbreviation, so the next one goes on with it
-const continuesInNext = (segment, next, lang) => endsWithAbbreviation.test(' ' + segment)
-    || isRomanian(lang) && (endsWithRomanianAbbreviation.test(segment)
-        || endsWithRomanianLabel.test(segment) && startsWithNumber.test(next))
+// Returns whether a segment ends in an abbreviation, so that its sentence goes
+// on in the next one
+const getAbbreviationTest = lang => {
+    const abbreviations = lang && abbreviationsByLang[new Intl.Locale(lang).language]
+    return (segment, next) => {
+        if (endsWithAbbreviation.test(' ' + segment)) return true
+        const word = abbreviations && segment.normalize().match(lastWordBeforeDot)?.[1]
+        if (!word) return false
+        const isIn = set => set.has(word) || set.has(word[0].toLowerCase() + word.slice(1))
+        return isIn(abbreviations.always)
+            || isIn(abbreviations.beforeNumber) && startsWithNumber.test(next)
+    }
+}
 
 // UAX #29 can't tell an opening quote from a closing one, so it keeps a
 // quote or bracket that directly follows 。！？ (and any closing quotes
@@ -66,6 +82,7 @@ const relocateTrailingOpeners = rawSegments => {
 const getSegmenter = (lang, granularity = 'word') => {
     const segmenter = new Intl.Segmenter(lang || undefined, { granularity })
     const granularityIsWord = granularity === 'word'
+    const continuesInNext = getAbbreviationTest(lang)
     return function* (strs, makeRange) {
         const str = strs.join('').replace(/\r\n/g, '  ').replace(/\r/g, ' ').replace(/\n/g, ' ')
         let name = 0
@@ -78,7 +95,7 @@ const getSegmenter = (lang, granularity = 'word') => {
         for (let i = 0, j = 0; i < segments.length; i++) {
             const current = segments[i]
             const next = segments[i + 1]
-            if (!next || !continuesInNext(current.segment, next.segment, lang)) {
+            if (!next || !continuesInNext(current.segment, next.segment)) {
                 const mergedSegment = {
                     index: segments[j].index,
                     segment: '',
@@ -268,10 +285,11 @@ function* getPDFSentenceBlocks(doc, textLayer) {
     // getSegmenter)
     const lang = getLang(textLayer) || undefined
     const segmenter = new Intl.Segmenter(lang, { granularity: 'sentence' })
+    const continuesInNext = getAbbreviationTest(lang)
     const boundaries = new Set()
     const segments = relocateTrailingOpeners([...segmenter.segment(fullText)])
     for (let i = 1; i < segments.length; i++)
-        if (!continuesInNext(segments[i - 1].segment, segments[i].segment, lang))
+        if (!continuesInNext(segments[i - 1].segment, segments[i].segment))
             boundaries.add(segments[i].index)
 
     // Split text nodes at sentence boundaries so ranges align with node edges.
