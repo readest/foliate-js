@@ -1236,6 +1236,9 @@ class Loader {
             const doc = parsed.doc
             // it's now HTML if it wasn't valid XHTML even after repair
             item.mediaType = parsed.mediaType
+            // browsers skip a style whose own `type` isn't one they know
+            for (const el of doc.querySelectorAll('[type="text/x-oeb1-css"]'))
+                el.setAttribute('type', MIME.CSS)
             // replace hrefs in XML processing instructions
             // this is mainly for SVGs that use xml-stylesheet
             if ([MIME.XHTML, MIME.SVG].includes(item.mediaType)) {
