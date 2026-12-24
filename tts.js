@@ -27,6 +27,19 @@ const getAlphabet = el => {
 // digit need listing; the segmenter never breaks before a lowercase word.
 const endsWithAbbreviation = /[\s.](?:Mrs?|Ms|Dr|Prof|Rev|St|Mt|Jr|Sr|No|Vol|Ch|Fig|pp?|[A-Z])\.\s*$/
 
+// Romanian ones. Those in the second list are words too, or follow a number
+// (din cap., 30 sec.), so they only count before a number.
+const endsWithRomanianAbbreviation = /(?:^|[^\p{L}\p{N}])(?:[Dd]l|[Dd]na|[Dd]ra|[Ss]f|[Pp]rof|[Uu]niv|[Ii]ng|[Aa]rh|[Aa]v|[Cc]ol|[Ll]t|[Ss]tr|[Bb]d|[Jj]ud|[Cc]om|[ȘşŞș]os|Gh|[ȘŞ]t|Al|Ed|[Aa]lin)\.\s*$/u
+const endsWithRomanianLabel = /(?:^|[^\p{L}\p{N}])(?:[Nn]r|[Pp]ag|[Pp]g|[Cc]ap|[Vv]ol|[Ff]ig|[Aa]rt|[Ss]ec|[Bb]l|[Ss]c|[Ee]t|[Aa]p)\.\s*$/u
+const startsWithNumber = /^(?:\d|(?:[IVXL]|[IVXLCDM]{2,})(?![\p{L}\p{N}]))/u
+
+const isRomanian = lang => /^(?:ro|ron|rum)(?:-|$)/i.test(lang ?? '')
+
+// Whether a segment ends in an abbreviation, so the next one goes on with it
+const continuesInNext = (segment, next, lang) => endsWithAbbreviation.test(' ' + segment)
+    || isRomanian(lang) && (endsWithRomanianAbbreviation.test(segment)
+        || endsWithRomanianLabel.test(segment) && startsWithNumber.test(next))
+
 // UAX #29 can't tell an opening quote from a closing one, so it keeps a
 // quote or bracket that directly follows 。！？ (and any closing quotes
 // after it) in the sentence that ends there. CJK text puts no space
@@ -64,9 +77,8 @@ const getSegmenter = (lang, granularity = 'word') => {
         const mergedSegments = []
         for (let i = 0, j = 0; i < segments.length; i++) {
             const current = segments[i]
-            const segment = ' ' + current.segment
-            const endsWithAbbr = endsWithAbbreviation.test(segment)
-            if (!endsWithAbbr || i >= (segments.length-1)) {
+            const next = segments[i + 1]
+            if (!next || !continuesInNext(current.segment, next.segment, lang)) {
                 const mergedSegment = {
                     index: segments[j].index,
                     segment: '',
@@ -259,7 +271,7 @@ function* getPDFSentenceBlocks(doc, textLayer) {
     const boundaries = new Set()
     const segments = relocateTrailingOpeners([...segmenter.segment(fullText)])
     for (let i = 1; i < segments.length; i++)
-        if (!endsWithAbbreviation.test(' ' + segments[i - 1].segment))
+        if (!continuesInNext(segments[i - 1].segment, segments[i].segment, lang))
             boundaries.add(segments[i].index)
 
     // Split text nodes at sentence boundaries so ranges align with node edges.
