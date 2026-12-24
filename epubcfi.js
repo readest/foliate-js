@@ -316,11 +316,15 @@ const partsToNode = (node, parts, filter, cache) => {
     }
     const { offset } = parts[parts.length - 1]
     if (!Array.isArray(node)) return { node, offset }
-    // get underlying text node and offset from the chunk
+    // get underlying text node and offset from the chunk, as if its text nodes
+    // were one: without an offset it's the start, and an offset past the end is
+    // past the last one's (readest/readest#9389)
+    const at = offset || 0
     let sum = 0
     for (const n of node) {
         const { length } = n.nodeValue
-        if (sum + length >= offset) return { node: n, offset: offset - sum }
+        if (sum + length >= at || n === node[node.length - 1])
+            return { node: n, offset: at - sum }
         sum += length
     }
 }
@@ -376,6 +380,18 @@ const nodeToParts = (node, offset, filter, cache) => {
         .filter(x => x.index !== -1)
 }
 
+// An inert node has no step, so a boundary in one (a selection dragged to a Word
+// Lens hint ends in it) lost its steps and kept its offset, which put it near the
+// start of the paragraph (readest/readest#9389). Move it to just before the node.
+const outOfInert = (node, offset) => {
+    for (let inert; (inert = (isElementNode(node) ? node : node.parentNode)
+        ?.closest?.('[cfi-inert]'));) {
+        node = inert.parentNode
+        offset = Array.prototype.indexOf.call(node.childNodes, inert)
+    }
+    return [node, offset]
+}
+
 // nodeToParts keeps an offset only for text, so a boundary between an
 // element's children, (element, i), is written as the element and read back
 // as its start. As a range's end that drops everything before it: a selection
@@ -417,10 +433,9 @@ const startInsideChild = (node, offset) => {
     // past any inert child (a spread spacer before a page break)
     let i = offset
     while (node.childNodes[i] && isInertNode(node.childNodes[i])) i++
-    let next = node.childNodes[i]
+    const next = node.childNodes[i]
     if (!isContent(next)) return endInsideChild(node, offset)
-    while (isSkipNode(next) && isContent(next.firstChild)) next = next.firstChild
-    return [next, 0]
+    return isSkipNode(next) ? startInsideChild(next, 0) : [next, 0]
 }
 
 // Reopening a chapter resolves its highlights against the same ancestors.
@@ -448,9 +463,11 @@ const rangeCache = (root, filter) => {
 
 export const fromRange = (range, filter) => {
     const cache = rangeCache(range.startContainer.getRootNode?.(), filter)
-    const start = nodeToParts(...startInsideChild(range.startContainer, range.startOffset), filter, cache)
+    const start = nodeToParts(
+        ...startInsideChild(...outOfInert(range.startContainer, range.startOffset)), filter, cache)
     if (range.collapsed) return toString([start])
-    const end = nodeToParts(...endInsideChild(range.endContainer, range.endOffset), filter, cache)
+    const end = nodeToParts(
+        ...endInsideChild(...outOfInert(range.endContainer, range.endOffset)), filter, cache)
     return buildRange([start], [end])
 }
 
