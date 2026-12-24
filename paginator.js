@@ -6420,10 +6420,12 @@ export class Paginator extends HTMLElement {
         // While the page is where the last anchoring left it, hold that anchor,
         // as a resize does: the range in view can start a line before it, and
         // taking that each time moves the place back a line per restyle.
+        // A section still loading (the host can restyle it from `load`) shows
+        // no text to hold yet, and the jump that loads it sets its own anchor.
         const restyled = this.#primaryView
         const held = this.#anchoredAt != null
             && Math.abs(this.containerPosition - this.#anchoredAt) < 1
-        const visible = !this.scrolled || !restyled ? null
+        const visible = !this.scrolled || !restyled?.rendered ? null
             : held ? this.#anchorInView() : this.#getVisibleRange()?.range
         const sizeBefore = visible ? restyled.element.getBoundingClientRect()[this.sideProp] : 0
         const reflows = []
