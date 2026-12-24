@@ -32,10 +32,12 @@ const endsWithAbbreviation = /[\s.](?:Mrs?|Ms|Dr|Prof|Rev|St|Mt|Jr|Sr|No|Vol|Ch|
 const words = str => new Set(str.split(' '))
 const abbreviationsByLang = {
     ro: {
-        always: words('dl dna dra dr sf prof univ ing arh av col lt str bd jud com șos şos Gh Șt Şt Al Ed'),
+        always: words('dl dna dra dr sf prof univ ing arh av col lt str bd jud com șos şos î d Gh Șt Şt Al Ed'),
         // Also words or names, or units after a number, which can end a
         // sentence (din cap., Alin., 30 sec.): merged only into a number
         beforeNumber: words('nr pag pg cap vol fig art alin sec bl sc et ap'),
+        // Pronouns that start a sentence: I-a spus, L-am, I se, I s-a
+        notNumber: /^(?:[ILV]-\p{Ll}|I\s+(?:(?:se|le|te)(?!\p{L})|[slmt]-))/u,
     },
 }
 const lastWordBeforeDot = /(?:^|[^\p{L}\p{N}])(\p{L}+)\.\s*$/u
@@ -53,6 +55,7 @@ const getAbbreviationTest = lang => {
         const isIn = set => set.has(word) || set.has(word[0].toLowerCase() + word.slice(1))
         return isIn(abbreviations.always)
             || isIn(abbreviations.beforeNumber) && startsWithNumber.test(next)
+                && !abbreviations.notNumber?.test(next)
     }
 }
 
