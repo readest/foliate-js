@@ -26,6 +26,9 @@ const getAlphabet = el => {
 // that precede a number. Only abbreviations that come before a capital or a
 // digit need listing; the segmenter never breaks before a lowercase word.
 const endsWithAbbreviation = /[\s.](?:Mrs?|Ms|Dr|Prof|Rev|St|Mt|Jr|Sr|No|Vol|Ch|Fig|pp?|[A-Z])\.\s*$/
+// The same words after an opening quote, bracket or dash (“Mr. Bennet”). Only a
+// number makes "No." one there: “No. I won't.” is two sentences.
+const endsWithOpenedAbbreviation = /(?:^|[\s—–])[\p{Ps}\p{Pi}\p{Pf}"']*(?:Mrs?|Ms|Dr|Prof|Rev|St|Mt|Vol|Ch|Fig|pp?|[A-Z]|(No))\.\s*$/u
 
 // More of them for one language, under its ISO 639 code: to cover another
 // language, add its entry. A word listed in lowercase also matches capitalised.
@@ -50,6 +53,8 @@ const getAbbreviationTest = lang => {
     const abbreviations = lang && abbreviationsByLang[new Intl.Locale(lang).language]
     return (segment, next) => {
         if (endsWithAbbreviation.test(' ' + segment)) return true
+        const opened = segment.match(endsWithOpenedAbbreviation)
+        if (opened && (!opened[1] || /^\d/.test(next))) return true
         const word = abbreviations && segment.normalize().match(lastWordBeforeDot)?.[1]
         if (!word) return false
         const isIn = set => set.has(word) || set.has(word[0].toLowerCase() + word.slice(1))
