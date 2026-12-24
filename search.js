@@ -64,6 +64,42 @@ const rangeFromFlat = (cum, start, end) => {
     return { startIndex: s.index, startOffset: s.offset, endIndex: e.index, endOffset: e.offset }
 }
 
+// indexOf walks the lowercased chapter, but DOM ranges address the original
+// UTF-16 text. Keep just the spans whose length changed (İ -> i + dot in
+// English, I + dot -> i in Turkish). Combining marks take part in the locale
+// mapping; a trailing accent left unchanged keeps its own source position.
+const caseOffsetCursors = (text, locales) => {
+    const spans = []
+    let shift = 0
+    for (const { 0: part, index } of text.matchAll(/\p{Lu}\p{M}*/gu)) {
+        const lower = part.toLocaleLowerCase(locales)
+        if (lower.length === part.length) continue
+        let end = part.length, lowerEnd = lower.length
+        while (end && lowerEnd && part[end - 1] === lower[lowerEnd - 1]) {
+            end--
+            lowerEnd--
+        }
+        spans.push({ from: index + shift, to: index + shift + lowerEnd,
+            start: index, end: index + end })
+        shift += lower.length - part.length
+    }
+    // Both boundaries advance monotonically, even for overlapping matches.
+    const cursor = trailing => {
+        let i = 0, delta = 0
+        return offset => {
+            while (i < spans.length) {
+                const { from, to, start, end } = spans[i]
+                if (offset <= from) break
+                if (offset < to) return trailing ? end : start
+                delta = end - to
+                i++
+            }
+            return offset + delta
+        }
+    }
+    return [cursor(false), cursor(true)]
+}
+
 const simpleSearch = function* (strs, query, options = {}) {
     const { locales = 'en', sensitivity } = options
     const matchCase = sensitivity === 'variant'
@@ -71,12 +107,20 @@ const simpleSearch = function* (strs, query, options = {}) {
     const lowerHaystack = matchCase ? haystack : haystack.toLocaleLowerCase(locales)
     const needle = matchCase ? query : query.toLocaleLowerCase(locales)
     const needleLength = needle.length
+    const offsets = lowerHaystack.length === haystack.length
+        ? null : caseOffsetCursors(haystack, locales)
+    const cum = offsets && buildCum(strs)
     let index = -1
     let strIndex = -1
     let sum = 0
     do {
         index = lowerHaystack.indexOf(needle, index + 1)
         if (index > -1) {
+            if (offsets) {
+                const range = rangeFromFlat(cum, offsets[0](index), offsets[1](index + needleLength))
+                yield { range, excerpt: makeExcerpt(strs, range) }
+                continue
+            }
             while (sum <= index) sum += strs[++strIndex].length
             const startIndex = strIndex
             const startOffset = index - (sum - strs[strIndex].length)
