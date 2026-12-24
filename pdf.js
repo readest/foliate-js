@@ -426,7 +426,8 @@ export const setupPanningEvents = (doc) => {
 
     container.onpointermove = (e) => {
         if (isPanning && scrollParent) {
-            e.preventDefault()
+            // The drag may still select where there is nothing to scroll
+            if (scrollParent !== window) e.preventDefault()
 
             // Move by the pointer's step, not by its distance from the start
             // of the drag, so a drag past the end of the document pans back as
@@ -904,8 +905,8 @@ const getImageRects = (operatorList, baseTransform) => {
 
 const IDENTITY = [1, 0, 0, 1, 0, 0]
 
-// The text of each glyph a page draws, and where it starts and ends on its
-// baseline, in the page's own units and in drawing order.
+// The text of each glyph a page draws, where it starts and ends on its baseline,
+// in the page's own units and in drawing order, and what it is drawn with.
 const getGlyphs = (operatorList, commonObjs) => {
     const { OPS } = pdfjsLib
     const glyphs = []
@@ -964,7 +965,7 @@ const getGlyphs = (operatorList, commonObjs) => {
                     }
                     const end = x + glyph.width * unit * hScale
                     const text = pdfjsLib.normalizeUnicode(glyph.unicode).replace(/[\s\p{Cf}]+/gu, '')
-                    if (text) glyphs.push({ text, start: at(x), end: at(end) })
+                    if (text) glyphs.push({ text, start: at(x), end: at(end), font, char: glyph.fontChar })
                     x = end + (charSpacing + (glyph.isSpace ? wordSpacing : 0)) * hScale
                 }
                 state.matrix = multiply(matrix, [1, 0, 0, 1, x, 0])
@@ -1066,6 +1067,41 @@ const alignWords = (items, divs, glyphs, scale, fontScale) => {
         div.replaceChildren(...wrappers)
     })
     canvas.width = canvas.height = 0
+}
+
+// Math fonts hang their tall brackets, roots and sums from the baseline, while
+// the text layer sets every text a font size high, on top of it. Note on such a
+// text where its ink is, as parts of the height of its box from the top.
+const markTallGlyphs = (items, divs, glyphs, viewport) => {
+    const canvas = document.createElement('canvas')
+    const ctx = canvas.getContext('2d')
+    const inks = new Map()
+    const getInk = (font, char) => {
+        if (!inks.has(font)) inks.set(font, new Map())
+        const known = inks.get(font)
+        if (!known.has(char)) {
+            ctx.font = `100px "${font.loadedName}"`
+            const { actualBoundingBoxAscent: up, actualBoundingBoxDescent: down } = ctx.measureText(char)
+            known.set(char, down > 60 ? [up / 100, down / 100] : null)
+        }
+        return known.get(char)
+    }
+    const keyOf = (x, y) => `${x.toFixed(1)} ${y.toFixed(1)}`
+    const tall = new Map()
+    for (const { start, font, char } of glyphs) {
+        const ink = font.loadedName && getInk(font, char)
+        if (ink) tall.set(keyOf(...start), ink)
+    }
+    canvas.width = canvas.height = 0
+    if (!tall.size) return
+    const { pageY, pageHeight } = viewport.rawDims
+    items.forEach(({ transform: [a, b, c, d, x, y] }, i) => {
+        const ink = tall.get(keyOf(x, y))
+        const top = divs[i]?.style.top
+        if (!ink || b || c || a <= 0 || d <= 0 || !top?.endsWith('%')) return
+        const baseline = (pageY + pageHeight - y - parseFloat(top) / 100 * pageHeight) / d
+        divs[i].dataset.ink = [baseline - ink[0], baseline + ink[1]].map(n => n.toFixed(3)).join(' ')
+    })
 }
 
 // An image covering this much of the page is a scan of it: theme it like a
@@ -1482,8 +1518,11 @@ const render = async (page, doc, zoom, pageColors, signal) => {
                 moveWithPart(textLayer.textDivs[i], parts, middle)
             })
         }
-        if (operatorList) alignWords(items, textLayer.textDivs,
-            getGlyphs(operatorList, page.commonObjs), zoom * devicePixelRatio, fontScale)
+        if (operatorList) {
+            const glyphs = getGlyphs(operatorList, page.commonObjs)
+            markTallGlyphs(items, textLayer.textDivs, glyphs, displayViewport)
+            alignWords(items, textLayer.textDivs, glyphs, zoom * devicePixelRatio, fontScale)
+        }
     }
 
     // Counteract the OS font-size accessibility scaling on the text layer's glyph
