@@ -5573,20 +5573,17 @@ export class Paginator extends HTMLElement {
         const resolvedAnchor = (typeof anchor === 'function'
             ? anchor(primaryView?.document) : anchor) ?? 0
         if (src) this.#startSpreadAtTarget(index, resolvedAnchor)
-        // Pre-load previous section when needed:
-        // - Short primary alignment (section shorter than one spread)
-        // - Scrolled mode with anchor in top half — so the user can
-        //   scroll backward into the previous section immediately
-        if (!this.noPreload && !this.noContinuousScroll && primaryView) {
-            const needsPrev = (primaryView.contentPages > 0 && primaryView.contentPages < this.columnCount)
-            if (needsPrev || this.scrolled) {
-                const sorted = this.#sortedViews
-                const firstIndex = sorted[0]?.[0]
-                if (firstIndex != null) {
-                    const prevIdx = this.#adjacentIndex(-1, firstIndex)
-                    if (prevIdx != null && this.#isSameDirection(prevIdx)) {
-                        await this.#loadAdjacentSection(prevIdx, { needed: true })
-                    }
+        // Scrolled, load the previous section first, so the user can scroll
+        // backward into it immediately. Paginated, it loads once the page is
+        // shown (#preloadPrev): before that, it would take the first page of a
+        // spread that a section shorter than one starts (readest#9160)
+        if (this.scrolled && !this.noPreload && !this.noContinuousScroll && primaryView) {
+            const sorted = this.#sortedViews
+            const firstIndex = sorted[0]?.[0]
+            if (firstIndex != null) {
+                const prevIdx = this.#adjacentIndex(-1, firstIndex)
+                if (prevIdx != null && this.#isSameDirection(prevIdx)) {
+                    await this.#loadAdjacentSection(prevIdx, { needed: true })
                 }
             }
         }
@@ -5859,8 +5856,7 @@ export class Paginator extends HTMLElement {
     }
     // Fill adjacent sections until at least `minPages` pages exist
     // beyond the current viewport in each direction (forward always,
-    // backward when the primary section is short or, paginated, through
-    // #preloadPrev).
+    // backward, paginated, through #preloadPrev).
     // When reanchor is false (background pre-loading), skip re-scrolling
     // to avoid fighting with the user's current scroll position.
     // `moved`: whether the reader has scrolled on since the jump landed.
@@ -5878,23 +5874,6 @@ export class Paginator extends HTMLElement {
             const minPages = 5
             const maxSections = 8
             let loaded = false
-
-            // If the primary section is shorter than one spread and
-            // there's no section already loaded before it, load the
-            // previous section to fill the leading columns
-            const primaryView = this.#primaryView
-            if (primaryView && primaryView.contentPages > 0
-                && primaryView.contentPages < this.columnCount) {
-                const sorted = this.#sortedViews
-                const firstIndex = sorted[0]?.[0]
-                if (firstIndex != null && firstIndex >= this.#primaryIndex) {
-                    const prevIdx = this.#adjacentIndex(-1, firstIndex)
-                    if (prevIdx != null && this.#isSameDirection(prevIdx)) {
-                        await this.#loadAdjacentSection(prevIdx)
-                        loaded = true
-                    }
-                }
-            }
 
             // Load forward sections until we have enough pages ahead
             let iterations = 0
