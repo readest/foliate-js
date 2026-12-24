@@ -3873,6 +3873,8 @@ export class Paginator extends HTMLElement {
         // over. A touch, a turn or a jump made meanwhile drops the swipe.
         const view = dir ? null : this.#views.get(this.#viewAt(page * this.size))
         const loading = dir ? (this.#filling || this.#prevPreloading) && this.#fillToWaitFor(dir)
+            || dir < 0 && this.columnCount > 1 && this.#prevToPreload() != null
+            && this.#loadSpreadBefore()
             : page < base && view && this.#untilLaidOut(view)
         if (loading) {
             if (this.#vertical) this.#settleDrag(true)
@@ -5343,6 +5345,20 @@ export class Paginator extends HTMLElement {
             await this.#loadAdjacentSection(index, { keepPage: true, count })
         }
     }
+    // For a turn back past the views loaded, the sections that fill the spread
+    // before the page, loaded without moving it. A jump into the last of them
+    // would start a spread there, beside the page the turn leaves.
+    async #loadSpreadBefore() {
+        const count = this.#goToCount
+        for (let index, tried; count === this.#goToCount
+            && (this.#currentPage < 1 || this.#sortedViews[0]?.[1].leadPages)
+            && (index = this.#prevToPreload()) != null && index !== tried;) {
+            tried = index
+            await this.#loadAdjacentSection(index, { needed: true, keepPage: true, count })
+            const view = this.#views.get(index)
+            if (view) await this.#untilLaidOut(view)
+        }
+    }
     #anchoredHere() {
         return this.#anchorRelocatedAt != null
             && Math.abs(this.containerPosition - this.#anchorRelocatedAt) < 1
@@ -6034,27 +6050,21 @@ export class Paginator extends HTMLElement {
             const primaryView = this.#primaryView
             const resolvedAnchor = (typeof anchor === 'function'
                 ? anchor(primaryView.document) : anchor) ?? 0
-            // Pre-load the previous section so the user can move backward right
-            // away: a short paginated primary needs it to fill the leading
-            // columns; scrolled mode needs it so scrolling up reveals the
-            // previous section instead of dead-ending at the top (the debounced
+            // Scrolled, pre-load the previous section so scrolling up reveals
+            // it instead of dead-ending at the top (the debounced
             // backward-preload can't cover this — it bails while navigation is
-            // stabilizing). Paginated must load it before revealing; scrolled
-            // mode loads it after the scroll so the transition stays instant,
-            // with #loadAdjacentSection compensation keeping the viewport
-            // anchored as the section is inserted above.
-            const needsPrev = primaryView && primaryView.contentPages > 0
-                && primaryView.contentPages < this.columnCount
+            // stabilizing). It loads after the scroll so the transition stays
+            // instant, with #loadAdjacentSection compensation keeping the
+            // viewport anchored as the section is inserted above. Paginated,
+            // #preloadPrev loads it without moving the page.
             const loadPrev = async () => {
                 if (this.noPreload || this.noContinuousScroll) return
-                if (!(needsPrev || this.scrolled)) return
                 const firstIndex = this.#sortedViews[0]?.[0]
                 if (firstIndex == null) return
                 const prevIdx = this.#adjacentIndex(-1, firstIndex)
                 if (prevIdx != null && this.#isSameDirection(prevIdx))
                     await this.#loadAdjacentSection(prevIdx, { needed: true })
             }
-            if (!this.scrolled) await loadPrev()
             if (count !== this.#goToCount) return
             await this.#scrollToAnchor(resolvedAnchor, select ? 'selection' : 'navigation', false, focus)
             // Measured within the section: one going in before it shifts the
@@ -6305,6 +6315,15 @@ export class Paginator extends HTMLElement {
             } finally {
                 this.#turnsWaiting--
             }
+        }
+        if (shouldGo && prev && !this.scrolled && this.columnCount > 1) {
+            this.#turnNeedsLayout = true
+            try {
+                await this.#whileLoading(this.#loadSpreadBefore())
+            } finally {
+                this.#turnNeedsLayout = false
+            }
+            shouldGo = await scroll()
         }
         if (shouldGo) {
             const sorted = this.#sortedViews
