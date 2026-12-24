@@ -268,3 +268,25 @@ const XHTML = str => parser.parseFromString(str, 'application/xhtml+xml')
     const a = CFI.toRange(page, CFI.parse(CFI.fromRange(range))).toString()
     console.assert(a === 'charlie', `expected charlie, got ${a}`)
 }
+
+{
+    // a boundary in a cfi-inert node, which has no step (readest/readest#9389)
+    const page = XHTML(`<html xmlns="http://www.w3.org/1999/xhtml"><head><title></title></head><body>
+<p>Alpha <ruby cfi-skip="">bravo<rt cfi-inert="">hint</rt></ruby> charlie</p>
+</body></html>`)
+    const p = page.querySelector('p')
+    const hint = page.querySelector('rt').firstChild
+    for (const [start, end, cfi] of [
+        [[hint, 2], [p.lastChild, 8], 'epubcfi(/4/2,/1:11,/1:19)'],
+        [[p.firstChild, 0], [hint, 2], 'epubcfi(/4/2,/1:0,/1:11)'],
+    ]) {
+        const range = page.createRange()
+        range.setStart(...start)
+        range.setEnd(...end)
+        const a = CFI.fromRange(range)
+        console.assert(a === cfi, `expected ${cfi}, got ${a}`)
+    }
+    // text nodes split by a wrapper count as one, also without an offset
+    const a = CFI.toRange(page, CFI.parse('epubcfi(/4/2,/1,/1:11)'))?.toString()
+    console.assert(a === 'Alpha bravo', `expected Alpha bravo, got ${a}`)
+}
