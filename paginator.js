@@ -981,6 +981,10 @@ class View {
     // What the last expand() of a paginated layout was for (a `#measured` key)
     #expandedKey = null
     fontReady = Promise.resolve()
+    // Scrolled: whether a font came in between the last two expand()s, and how
+    // many were in at the last one
+    fontsCame = false
+    #fontsIn = 0
     // Settles when the load in progress ends, the view rendered or dropped
     loading = Promise.resolve()
     // While the container puts off laying the rendered view out (its
@@ -1964,6 +1968,10 @@ class View {
             }
         } else {
             this.#expandedKey = null
+            const fontsIn = [...this.document.fonts ?? []]
+                .filter(font => font.status === 'loaded').length
+            this.fontsCame = fontsIn !== this.#fontsIn
+            this.#fontsIn = fontsIn
             const side = this.#vertical ? 'width' : 'height'
             const otherSide = this.#vertical ? 'height' : 'width'
             const contentSize = documentElement.getBoundingClientRect()[side]
@@ -2229,6 +2237,7 @@ export class Paginator extends HTMLElement {
     #views = new Map() // Map<sectionIndex, View>
     #viewSizes = new Map() // last measured size of each view, for its growth
     #anchorOnFrameResize = null // { anchor } to restore once the primary's iframe takes a resize
+    #textInView = null // { view, text, at, from } where the last relocate, scrolled, left the text
     #heldThroughResize = null // { anchor, text, at } to keep in place if the text reflows again after a resize
     #primaryIndex = -1
     // Internally `index` is a render unit: a whole section, or one chunk of a
@@ -3013,6 +3022,15 @@ export class Paginator extends HTMLElement {
                     const moved = this.#textAt(held.text) - held.at
                     if (Math.abs(moved) > 0.5)
                         this.#scrollTo(Math.abs(this.containerPosition) + moved, 'anchor')
+                }
+                // Scrolled, nothing else holds the text when a font that comes
+                // in late reflows it. Not if the reader has scrolled on since.
+                const seen = this.#textInView
+                if (this.scrolled && view.fontsCame && seen?.view === view
+                    && Math.abs(this.#renderedStart - this.#getViewOffset(index) - seen.from) < 1) {
+                    const moved = this.#textAt(seen.text) - seen.at
+                    if (Math.abs(moved) > 0.5)
+                        this.#scrollTo(this.#renderedStart + moved, 'anchor')
                 }
                 // Only the primary view's resize should adjust scroll;
                 // non-primary views (preloaded/adjacent) must not scroll
@@ -5375,6 +5393,13 @@ export class Paginator extends HTMLElement {
                 this.#anchor = view.textPages > 1
                     ? Math.max(0, Math.min(1, page / (view.textPages - 1))) : 0
             } else this.#anchor = range
+        }
+        // A fraction is elsewhere in a section that grew: take the text there.
+        const text = typeof this.#anchor === 'number' ? range : this.#anchor
+        const owner = this.scrolled && !text.collapsed ? this.#viewOfAnchor(text) : null
+        this.#textInView = owner && {
+            view: owner.view, text, at: this.#textAt(text),
+            from: this.#renderedStart - this.#getViewOffset(owner.index),
         }
 
         const index = visibleIndex ?? this.#primaryIndex
