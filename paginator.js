@@ -1671,6 +1671,23 @@ class View {
             }
             return clippingHeights.get(parent)
         }
+        // In a spread of vertical pages, the boxes around an image can push it
+        // down past the end of the page: a figure's margin, a frame, an indent.
+        // Such an image gets the height from where it starts to the end of the
+        // page, less the space those boxes keep below it (readest/readest#9390).
+        const pageEnd = height - marginBottom * 1.5
+        const getHeightToPageEnd = el => {
+            const { top, bottom } = el.getBoundingClientRect()
+            if (bottom <= pageEnd) return null
+            let space = pageEnd - top
+            for (let box = el; box !== doc.documentElement; box = box.parentElement) {
+                const style = doc.defaultView.getComputedStyle(box)
+                // WebKit gives a box that overflows its parent a negative one
+                space -= Math.max(0, parseFloat(style.marginBottom))
+                if (box !== el) space -= parseFloat(style.paddingBottom) + parseFloat(style.borderBottomWidth)
+            }
+            return space > 0 ? space : null
+        }
         const measured = []
         for (const el of els) {
             // preserve max size if they are already set in CSS
@@ -1690,12 +1707,15 @@ class View {
             const clippingHeight = this.#column && !vertical && !applyFullscreen
                 && el.localName === 'img' && position === 'static' && needsFitting && !offset
                 ? getClippingHeight(el.parentElement) : Infinity
-            measured.push({ el, maxHeight, maxWidth, clippingHeight,
+            const heightToPageEnd = this.#across && !applyFullscreen && position === 'static'
+                ? getHeightToPageEnd(el) : null
+            measured.push({ el, maxHeight, maxWidth, clippingHeight, heightToPageEnd,
                 elMarginLeft, elMarginRight, elMarginTop, elMarginBottom })
         }
         // Keep refitting once a figure clipped: a restyle can turn its clipping
-        // off and back on without a new layout.
-        if (this.#clippingImageSize || [...clippingHeights.values()].some(Number.isFinite))
+        // off and back on without a new layout. In a spread of vertical pages it
+        // can push any image past the end of the page.
+        if (this.#across || this.#clippingImageSize || [...clippingHeights.values()].some(Number.isFinite))
             this.#clippingImageSize = [availableWidth, availableHeight]
         // The space above the first shown image in the flow, if it opens its
         // section
@@ -1712,7 +1732,7 @@ class View {
             return margins > 0 ? `calc(100% - ${margins}px)` : '100%'
         }
         for (const m of measured) {
-            const { el, clippingHeight, elMarginLeft, elMarginRight, elMarginTop, elMarginBottom } = m
+            const { el, clippingHeight, heightToPageEnd, elMarginLeft, elMarginRight, elMarginTop, elMarginBottom } = m
             const verticalMargins = (parseFloat(elMarginTop) || 0) + (parseFloat(elMarginBottom) || 0)
             // A publisher's clipping wrapper can be shorter than the page.
             const imageHeight = Math.max(1, clippingHeight - Math.max(0, verticalMargins))
@@ -1725,7 +1745,8 @@ class View {
             }
             setStylesImportant(el, {
                 'max-height': vertical
-                    ? (maxHeight !== 'none' && maxHeight !== '0px' ? maxHeight
+                    ? (heightToPageEnd ? `${heightToPageEnd}px`
+                        : maxHeight !== 'none' && maxHeight !== '0px' ? maxHeight
                         : fill(elMarginTop, elMarginBottom))
                     : `${Math.min(height - (applyFullscreen ? 0 : (marginTop + marginBottom)), imageHeight)}px`,
                 'max-width': vertical
@@ -1828,7 +1849,8 @@ class View {
     refitImages() {
         const doc = this.document
         if (!doc?.body || doc !== this.#loadedDoc || !this.#layout.height || !this.#column
-            || this.#vertical || doc.documentElement.hasAttribute('data-duokan-page-fullscreen')) return
+            || (this.#vertical && !this.#across)
+            || doc.documentElement.hasAttribute('data-duokan-page-fullscreen')) return
         if (this.#clippingImageSize) {
             this.setImageSize(...this.#clippingImageSize)
             return
