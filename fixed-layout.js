@@ -385,6 +385,8 @@ export class FixedLayout extends HTMLElement {
     #swipeStops = false
     #swipeReach = [0, Infinity]
     #touching = false
+    // Whether the mouse is dragging the strip (see #dragByPicture)
+    #dragging = false
     #turnStarted = false
     #wheelGesture = { time: 0, travel: 0, spent: false }
     // The live pinch: where it began and the box of the pages then, in view
@@ -709,8 +711,9 @@ export class FixedLayout extends HTMLElement {
     }
     // A mouse drags a page that overflows the view by its picture, as it does a
     // PDF page by the blank parts of its text layer (see pdf.js). Text is left
-    // to select. A page that fits takes the drag too: once WebKit has dragged a
-    // picture itself, it sends no `pointerdown` for the next press.
+    // to select, and a picture the book itself lets be dragged to the book. A
+    // page that fits takes the drag too: once WebKit has dragged a picture
+    // itself, it sends no `pointerdown` for the next press.
     #dragByPicture(doc) {
         let picture = null
         let startX, startY, lastX, lastY
@@ -718,8 +721,9 @@ export class FixedLayout extends HTMLElement {
         let dragged = false
         doc.addEventListener('pointerdown', e => {
             dragged = false
-            if (e.pointerType !== 'mouse' || e.button !== 0
-                || !e.target.closest('img, svg') || e.target.closest('text, foreignObject')) return
+            if (e.pointerType !== 'mouse' || e.button !== 0 || e.defaultPrevented
+                || !e.target.closest('img, svg')
+                || e.target.closest('text, foreignObject, [draggable="true"]')) return
             picture = e.target
             startX = lastX = e.screenX
             startY = lastY = e.screenY
@@ -728,9 +732,12 @@ export class FixedLayout extends HTMLElement {
         })
         doc.addEventListener('pointermove', e => {
             if (!picture) return
+            // Let go where the page didn't see it, as in a menu
+            if (!(e.buttons & 1)) return picture.releasePointerCapture(e.pointerId)
             // The reader leaves a drag whose moves are cancelled to the pan
             e.preventDefault()
             const pans = this.#scrollMode || this.#isOverflowX || this.#isOverflowY
+            this.#dragging = this.#scrollMode
             if (pans && !this.#panLocked) this.scrollLeft -= e.screenX - lastX
             if (pans) this.scrollTop -= e.screenY - lastY
             lastX = e.screenX
@@ -743,12 +750,19 @@ export class FixedLayout extends HTMLElement {
             if (!picture) return
             picture.style.cursor = ''
             picture = null
+            if (this.#dragging) this.#awaitScrollRest()
+            this.#dragging = false
         })
-        // The browser would drag the picture itself, or select across it
-        for (const type of ['dragstart', 'selectstart'])
-            doc.addEventListener(type, e => {
-                if (picture) e.preventDefault()
-            })
+        // The browser would drag the picture itself, or select across it. The
+        // press still clears what was selected.
+        doc.addEventListener('dragstart', e => {
+            if (picture) e.preventDefault()
+        })
+        doc.addEventListener('selectstart', e => {
+            if (!picture) return
+            e.preventDefault()
+            doc.getSelection().removeAllRanges()
+        })
         // Letting go is a click to the browser, which turns the page or follows
         // a link around the picture
         doc.addEventListener('click', e => {
@@ -1572,7 +1586,7 @@ export class FixedLayout extends HTMLElement {
             const scrolled = this.#scrolling
             this.#scrolling = false
             this.#setScrollIframeInteraction(true)
-            if (!this.#touching) {
+            if (!this.#touching && !this.#dragging) {
                 this.#setSwipeStops(false)
                 if (this.#stopsAtPages && !this.#pinch)
                     this.#restOnScrollPage(this.#getScrollIndex(), this.#turnBehavior)
