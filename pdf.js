@@ -429,8 +429,8 @@ export const setupPanningEvents = (doc) => {
     })
 
     // Letting go of the page is a click to the browser, and the reader turns the
-    // page on one near its side. A pan with another button sends none, so the
-    // next press anywhere, as on a link, starts afresh.
+    // page on one near its side. A pan cut short sends none, so the next press
+    // anywhere, as on a link, starts afresh.
     doc.addEventListener('pointerdown', () => {
         hasPanned = false
     }, true)
@@ -444,7 +444,9 @@ export const setupPanningEvents = (doc) => {
             // The drag may still select where there is nothing to scroll
             if (scrollParent !== window) {
                 e.preventDefault()
-                if (Math.hypot(e.screenX - startX, e.screenY - startY) > 5) hasPanned = true
+                // Only the left button's release is a click
+                if (e.buttons & 1 && Math.hypot(e.screenX - startX, e.screenY - startY) > 5)
+                    hasPanned = true
             }
 
             // Move by the pointer's step, not by its distance from the start
