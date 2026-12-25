@@ -392,7 +392,6 @@ export const setupPanningEvents = (doc) => {
     }
 
     container.onpointerdown = (e) => {
-        hasPanned = false
         const selection = doc.getSelection()
         const hasTextSelection = selection && selection.toString().length > 0
 
@@ -430,7 +429,11 @@ export const setupPanningEvents = (doc) => {
     })
 
     // Letting go of the page is a click to the browser, and the reader turns the
-    // page on one near its side.
+    // page on one near its side. A pan with another button sends none, so the
+    // next press anywhere, as on a link, starts afresh.
+    doc.addEventListener('pointerdown', () => {
+        hasPanned = false
+    }, true)
     doc.addEventListener('click', (e) => {
         if (hasPanned) e.stopImmediatePropagation()
         hasPanned = false
