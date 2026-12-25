@@ -385,6 +385,8 @@ export class FixedLayout extends HTMLElement {
     #swipeStops = false
     #swipeReach = [0, Infinity]
     #touching = false
+    // Whether the mouse is dragging the strip (see #dragByPicture)
+    #dragging = false
     #turnStarted = false
     #wheelGesture = { time: 0, travel: 0, spent: false }
     // The live pinch: where it began and the box of the pages then, in view
@@ -707,6 +709,69 @@ export class FixedLayout extends HTMLElement {
         for (const iframe of this.#root.querySelectorAll('iframe'))
             this.#applyPanLock(iframe.contentDocument)
     }
+    // A mouse drags a page that overflows the view by its picture, as it does a
+    // PDF page by the blank parts of its text layer (see pdf.js). Text is left
+    // to select, and a picture the book itself lets be dragged to the book. A
+    // page that fits takes the drag too: once WebKit has dragged a picture
+    // itself, it sends no `pointerdown` for the next press.
+    #dragByPicture(doc) {
+        let picture = null
+        let startX, startY, lastX, lastY
+        // Whether the last press moved by more than a click's jitter
+        let dragged = false
+        doc.addEventListener('pointerdown', e => {
+            dragged = false
+            if (e.pointerType !== 'mouse' || e.button !== 0 || e.defaultPrevented
+                || !e.target.closest('img, svg')
+                || e.target.closest('text, foreignObject, [draggable="true"]')) return
+            picture = e.target
+            startX = lastX = e.screenX
+            startY = lastY = e.screenY
+            // Until the drag ends, also past the edge of the page
+            picture.setPointerCapture(e.pointerId)
+        })
+        doc.addEventListener('pointermove', e => {
+            if (!picture) return
+            // Let go where the page didn't see it, as in a menu
+            if (!(e.buttons & 1)) return picture.releasePointerCapture(e.pointerId)
+            // The reader leaves a drag whose moves are cancelled to the pan
+            e.preventDefault()
+            const pans = this.#scrollMode || this.#isOverflowX || this.#isOverflowY
+            this.#dragging = this.#scrollMode
+            if (pans && !this.#panLocked) this.scrollLeft -= e.screenX - lastX
+            if (pans) this.scrollTop -= e.screenY - lastY
+            lastX = e.screenX
+            lastY = e.screenY
+            if (Math.hypot(lastX - startX, lastY - startY) <= 5) return
+            dragged = true
+            if (pans) picture.style.cursor = 'grabbing'
+        })
+        doc.addEventListener('lostpointercapture', () => {
+            if (!picture) return
+            picture.style.cursor = ''
+            picture = null
+            if (this.#dragging) this.#awaitScrollRest()
+            this.#dragging = false
+        })
+        // The browser would drag the picture itself, or select across it. The
+        // press still clears what was selected.
+        doc.addEventListener('dragstart', e => {
+            if (picture) e.preventDefault()
+        })
+        doc.addEventListener('selectstart', e => {
+            if (!picture) return
+            e.preventDefault()
+            doc.getSelection().removeAllRanges()
+        })
+        // Letting go is a click to the browser, which turns the page or follows
+        // a link around the picture
+        doc.addEventListener('click', e => {
+            if (!dragged) return
+            dragged = false
+            e.preventDefault()
+            e.stopImmediatePropagation()
+        }, true)
+    }
     // The touches down on the pages, by pointer, as last seen, and whether
     // there have been two at once since the first came down.
     #fingers = new Map()
@@ -878,6 +943,7 @@ export class FixedLayout extends HTMLElement {
                 const doc = iframe.contentDocument
                 this.#applyPanLock(doc)
                 this.#followFingers(doc.defaultView)
+                this.#dragByPicture(doc)
                 iframe.dataset.sectionIndex = index
                 this.dispatchEvent(new CustomEvent('load', { detail: { doc, index } }))
                 const { width, height } = await getViewport(doc, this.defaultViewport)
@@ -1520,7 +1586,7 @@ export class FixedLayout extends HTMLElement {
             const scrolled = this.#scrolling
             this.#scrolling = false
             this.#setScrollIframeInteraction(true)
-            if (!this.#touching) {
+            if (!this.#touching && !this.#dragging) {
                 this.#setSwipeStops(false)
                 if (this.#stopsAtPages && !this.#pinch)
                     this.#restOnScrollPage(this.#getScrollIndex(), this.#turnBehavior)
@@ -1706,6 +1772,7 @@ export class FixedLayout extends HTMLElement {
                 const doc = iframe.contentDocument
                 this.#applyPanLock(doc)
                 this.#followFingers(doc.defaultView)
+                this.#dragByPicture(doc)
                 iframe.dataset.sectionIndex = pageData.index
                 this.dispatchEvent(new CustomEvent('load', { detail: { doc, index: pageData.index } }))
                 const { width, height } = await getViewport(doc, this.defaultViewport)
