@@ -23,6 +23,11 @@ const MIME = {
     JS: /\/(x-)?(javascript|ecmascript)/,
 }
 
+const OEB1_MEDIA_TYPES = new Map([
+    ['text/x-oeb1-document', MIME.XHTML],
+    ['text/x-oeb1-css', MIME.CSS],
+])
+
 // a document declared XHTML that the XML parser could not parse
 const isBrokenXHTML = doc => doc.querySelector('parsererror')
     || !doc.documentElement?.namespaceURI
@@ -305,8 +310,15 @@ const getMetadata = opf => {
     const { $ } = childGetter(opf, NS.OPF)
     const $metadata = $(opf.documentElement, 'metadata')
 
+    // EPUB 2 allows the deprecated `dc-metadata` and `x-metadata` wrappers
+    // around the elements of `metadata`
+    const children = Array.from($metadata.children).flatMap(el =>
+        el.namespaceURI === NS.OPF
+            && (el.localName === 'dc-metadata' || el.localName === 'x-metadata')
+            ? Array.from(el.children) : el)
+
     // first pass: convert to JS objects
-    const els = Object.groupBy($metadata.children, el =>
+    const els = Object.groupBy(children, el =>
         el.namespaceURI === NS.DC ? 'dc'
         : el.namespaceURI === NS.OPF && el.localName === 'meta' ?
             (el.hasAttribute('name') ? 'legacyMeta' : 'meta') : '')
@@ -891,6 +903,9 @@ class Resources {
                 // media types are case-insensitive and may carry parameters;
                 // everything downstream compares the bare lowercase type
                 item.mediaType = item.mediaType?.split(';')[0].trim().toLowerCase()
+                // EPUB 2 allows the deprecated OEB 1 types for XHTML and CSS
+                // (OPS 2.0.1, section 1.4.1.2)
+                item.mediaType = OEB1_MEDIA_TYPES.get(item.mediaType) ?? item.mediaType
                 return item
             })
         this.manifestById = new Map(this.manifest.map(item => [item.id, item]))
@@ -1358,7 +1373,7 @@ const xmlNamedEntities = {
     bull: '&#8226;', middot: '&#183;',
 }
 // the shape of `EPUB.snapshot`; a change to it, or to what `#parse` reads, needs a new version
-const SNAPSHOT_VERSION = 1
+const SNAPSHOT_VERSION = 2
 
 const sanitizeXMLEntities = str => str
     .replace(/&([a-z]+);/gi, (match, entity) =>
