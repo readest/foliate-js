@@ -533,6 +533,10 @@ export class FixedLayout extends HTMLElement {
         }
         :host([flow="scrolled"]) {
             display: block;
+            /* Not on the strip, which a pinch scales down inside the view: the
+               color around the pages has to stay at its sides (readest#9596). */
+            background-color: var(--scroll-bg-color);
+            background-opacity: var(--scroll-bg-opacity);
             overflow-y: auto;
             /* auto (not hidden) so a zoomed page wider than the viewport can be
                panned horizontally; collapses to no scrollbar when pages fit. */
@@ -568,8 +572,6 @@ export class FixedLayout extends HTMLElement {
             position: relative;
             min-height: 100%;
             min-width: 100%;
-            background-color: var(--scroll-bg-color);
-            background-opacity: var(--scroll-bg-opacity);
         }
         /* Placed along the strip by #placeScrollPage and centered across it.
            In Webtoon Mode each page overlaps the previous one to hide the
