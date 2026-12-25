@@ -358,6 +358,10 @@ export const setupPanningEvents = (doc) => {
     if (!container) return
 
     let isPanning = false
+    // Whether the last press has panned the page, by more than a click's jitter
+    let hasPanned = false
+    let startX = 0
+    let startY = 0
     let lastX = 0
     let lastY = 0
     let scrollParent = null
@@ -399,8 +403,8 @@ export const setupPanningEvents = (doc) => {
             // to the renderer.
             if (e.pointerType === 'touch') return
             isPanning = true
-            lastX = e.screenX
-            lastY = e.screenY
+            startX = lastX = e.screenX
+            startY = lastY = e.screenY
 
             const iframe = doc.defaultView?.frameElement
             if (iframe) {
@@ -424,10 +428,24 @@ export const setupPanningEvents = (doc) => {
         if (isPanning && scrollParent && scrollParent !== window) e.preventDefault()
     })
 
+    // Letting go of the page is a click to the browser, and the reader turns the
+    // page on one near its side. A pan with another button sends none, so the
+    // next press anywhere, as on a link, starts afresh.
+    doc.addEventListener('pointerdown', () => {
+        hasPanned = false
+    }, true)
+    doc.addEventListener('click', (e) => {
+        if (hasPanned) e.stopImmediatePropagation()
+        hasPanned = false
+    }, true)
+
     container.onpointermove = (e) => {
         if (isPanning && scrollParent) {
             // The drag may still select where there is nothing to scroll
-            if (scrollParent !== window) e.preventDefault()
+            if (scrollParent !== window) {
+                e.preventDefault()
+                if (Math.hypot(e.screenX - startX, e.screenY - startY) > 5) hasPanned = true
+            }
 
             // Move by the pointer's step, not by its distance from the start
             // of the drag, so a drag past the end of the document pans back as
