@@ -298,6 +298,11 @@ export class FixedLayout extends HTMLElement {
     #root = this.attachShadow({ mode: 'open' })
     #observer = new ResizeObserver(() => this.#render())
     #spreads
+    // The section that turning one page put first on a spread: the pages around
+    // it, up to the nearest wide page, are paired from it (see turnOnePage).
+    #pairedFrom = null
+    // The latest goToSpread.
+    #navigation = null
     #index = -1
     defaultViewport
     spread
@@ -2087,6 +2092,7 @@ export class FixedLayout extends HTMLElement {
     }
     open(book) {
         this.book = book
+        this.#pairedFrom = null
         this.defaultViewport = book.rendition?.viewport
         this.rtl = book.dir === 'rtl'
 
@@ -2099,12 +2105,13 @@ export class FixedLayout extends HTMLElement {
         const rtl = this.rtl
         const ltr = !rtl
         this.spread = mode || rendition?.spread
+        const pairedSides = this.#getPairedSides()
 
         if (this.spread === 'none')
             this.#spreads = book.sections.map(section => ({ center: section }))
         else this.#spreads = book.sections.reduce((arr, section, i) => {
             const last = arr[arr.length - 1]
-            const { pageSpread } = section
+            const pageSpread = pairedSides.get(section) ?? section.pageSpread
             const newSpread = () => {
                 const spread = {}
                 arr.push(spread)
@@ -2135,8 +2142,19 @@ export class FixedLayout extends HTMLElement {
             return arr
         }, [{}])
     }
+    #getPairedSides() {
+        const sides = new Map()
+        const { sections } = this.book
+        const from = sections.indexOf(this.#pairedFrom)
+        const [near, far] = this.rtl ? ['right', 'left'] : ['left', 'right']
+        for (const step of [1, -1])
+            for (let i = from; sections[i] && sections[i].pageSpread !== 'center'; i += step)
+                sides.set(sections[i], (i - from) % 2 ? far : near)
+        return sides
+    }
     #respread(spreadMode) {
         this.cancelPageTurn()
+        this.#pairedFrom = null
         this.#turningBack = false
         if (this.#index === -1) return
         const section = this.book.sections[this.index]
@@ -2287,7 +2305,7 @@ export class FixedLayout extends HTMLElement {
         const key = this.getPageTurnKey(forward ? 1 : -1)
         if (!key || this.#scrollMode || this.#destroyed) return false
         const [indexText, explicitSide] = key.split(':')
-        return this.#prepareTurnTo(forward, Number(indexText), explicitSide, turn)
+        return this.#prepareTurnTo(forward, Number(indexText), explicitSide || undefined, turn)
     }
     async #prepareTurnTo(forward, index, explicitSide, turn) {
         // Pin the destination while it loads and draws: a preload finishing
@@ -2494,8 +2512,10 @@ export class FixedLayout extends HTMLElement {
     getPageTurnKey(delta = 0) {
         const spreads = this.#spreads
         if (this.#scrollMode || !spreads?.[this.#index] || Math.abs(delta) > 1) return null
+        // Turning one page puts other pages at the same index.
+        const paired = this.#pairedFrom ? `:${this.book.sections.indexOf(this.#pairedFrom)}` : ''
         const key = (index, side) => this.#portrait && !spreads[index].center
-            ? `${index}:${side}` : `${index}`
+            ? `${index}:${side}${paired}` : paired ? `${index}:${paired}` : `${index}`
         if (!delta) return key(this.#index, this.#side)
         // next() first reveals the hidden page of a portrait spread.
         const toward = delta > 0 !== this.rtl ? 'right' : 'left'
@@ -2532,6 +2552,7 @@ export class FixedLayout extends HTMLElement {
     async goToSpread(index, side, reason) {
         this.cancelPageTurn()
         if (index < 0 || index > this.#spreads.length - 1) return
+        const navigation = this.#navigation = {}
         if (index === this.#index) {
             // Moving to the other page of the spread on screen (a portrait view
             // shows one at a time): the side has to change with the page, or
@@ -2555,7 +2576,9 @@ export class FixedLayout extends HTMLElement {
         this.#index = index
         const spread = this.#spreads[index]
         if (!await this.#showSpread(index, side)) {
-            if (!this.#destroyed) return this.#goToPageOf(spread, side, reason)
+            // A navigation made since goes elsewhere: don't take it back here.
+            if (!this.#destroyed && navigation === this.#navigation)
+                return this.#goToPageOf(spread, side, reason)
             return
         }
 
@@ -2660,7 +2683,9 @@ export class FixedLayout extends HTMLElement {
         if (!frame?.iframe) return
         const idx = frame.iframe.dataset.sectionIndex != null
             ? parseInt(frame.iframe.dataset.sectionIndex) : undefined
-        if (idx != null) this.#overlayers.delete(idx)
+        // The page may be on screen in another spread's frame, with its own.
+        if (idx != null && this.#overlayers.get(idx)?.element?.parentNode === frame.element)
+            this.#overlayers.delete(idx)
     }
     // Drop a frame's overlayer and re-emit create-overlayer so listeners can
     // re-add annotations. Called after a text layer rebuild (e.g. pdf.js
@@ -2781,6 +2806,30 @@ export class FixedLayout extends HTMLElement {
         this.#turningBack = true
         const s = this.rtl ? this.#goRight() : this.#goLeft()
         if (!s) return this.goToSpread(this.#index - 1, this.rtl ? 'left' : 'right', 'page')
+    }
+    // Turn a two-page view by one page: the page on the far side moves to the
+    // near side and the page after it comes in beside it, or the reverse. Later
+    // turns keep these pairs. Anywhere two pages can't be shown that way, next
+    // to a wide page or with one page in view, this turns as next() and prev().
+    async turnOnePage(forward) {
+        const { sections } = this.book
+        const spread = this.#spreads[this.#index]
+        const [near, far] = this.rtl ? ['right', 'left'] : ['left', 'right']
+        const first = sections.indexOf(spread?.[near] ?? spread?.[far]) + (forward ? 1 : -1)
+        const pairs = !this.#scrollMode && !this.#portrait && this.spread !== 'none'
+            && spread && !spread.center
+            && [sections[first], sections[first + 1]].every(s => s && s.pageSpread !== 'center')
+        if (!pairs) return forward ? this.next() : this.prev()
+
+        this.cancelPageTurn()
+        this.#selectToken = null
+        this.#turningBack = !forward
+        this.#pairedFrom = sections[first]
+        this.#regroup()
+        // The page that stays in view gets a new frame, which needs an overlayer.
+        for (const { element } of this.#overlayers.values()) element?.remove()
+        this.#overlayers.clear()
+        return this.#goToPageOf({ [near]: sections[first] }, near, 'page')
     }
     nextSection() {
         this.#selectToken = null
