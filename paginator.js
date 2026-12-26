@@ -3395,11 +3395,15 @@ export class Paginator extends HTMLElement {
         // size at threshold widths creates a feedback loop where the layout
         // oscillates between 1 and 2 columns on resize.
         const hostSize = vertical ? hostRect.height : hostRect.width
+        // `min-column-ratio` is the part of the max inline size that each column
+        // needs at least. Without it, two columns can get only half of it each.
+        const minColumnSize = maxInlineSize * parseFloat(this.getAttribute('min-column-ratio') ?? 0)
+        const oneColumn = hostSize > maxInlineSize && hostSize < minColumnSize * 2
         const divisor = flow === 'scrolled'
             ? 1
             : across ? 2 : Math.min(
                 maxColumnCount + (vertical ? 1 : 0),
-                Math.ceil(Math.floor(hostSize) / Math.floor(maxInlineSize)),
+                oneColumn ? 1 : Math.ceil(Math.floor(hostSize) / Math.floor(maxInlineSize)),
             )
         // Set --_column-count BEFORE measuring the container so the read
         // below reflects the grid template that will actually be used.
@@ -3407,6 +3411,9 @@ export class Paginator extends HTMLElement {
         // Same for the `column-gap` override's tracks (see getColumnGapHostTracks).
         const columnGap = flow !== 'scrolled' && !verticalText && divisor > 1 ? this.#columnGap : null
         for (const name of ['--_max-width', '--_max-height']) this.#top.style.removeProperty(name)
+        // or the one column would take the width of all there may be
+        if (oneColumn && !vertical && flow !== 'scrolled')
+            this.#top.style.setProperty('--_max-width', 'var(--_max-inline-size)')
         if (across) {
             // a vertical page's width is its block size, its height the lines
             this.#top.style.setProperty('--_max-width', 'calc(var(--_max-block-size) * 2)')
