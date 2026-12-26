@@ -388,7 +388,7 @@ export class FixedLayout extends HTMLElement {
     // Whether the mouse is dragging the strip (see #dragByPicture)
     #dragging = false
     #turnStarted = false
-    #wheelGesture = { time: 0, travel: 0, spent: false }
+    #wheelGesture = { handled: 0, happened: 0, travel: 0, spent: false }
     // The live pinch: where it began and the box of the pages then, in view
     // coordinates. In scroll mode it also suppresses page load/eviction so the
     // placeholder layout (and thus scrollTop) can't drift mid-pinch, which would
@@ -1649,10 +1649,16 @@ export class FixedLayout extends HTMLElement {
     // with that page.
     #handleTurnWheel = e => {
         if (!this.#stopsAtPages || e.ctrlKey || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return
-        const now = performance.now()
-        if (now - this.#wheelGesture.time > 200) this.#wheelGesture = { travel: 0, spent: false }
-        const gesture = this.#wheelGesture
-        gesture.time = now
+        // While the page is busy, say drawing the page just turned to, the next
+        // event is handled late, and the browser merges those behind it into
+        // one that happened late. Only a pause in both times ends a gesture.
+        // Each page's document has a clock of its own.
+        const handled = performance.now()
+        const happened = (e.view ?? window).performance.timeOrigin + e.timeStamp
+        const last = this.#wheelGesture
+        if (Math.min(handled - last.handled, happened - last.happened) > 200)
+            this.#wheelGesture = { travel: 0, spent: false }
+        const gesture = Object.assign(this.#wheelGesture, { handled, happened })
         const step = Math.sign(e.deltaY)
         const { index, left } = this.#leftOfScrollPage(step)
         if (left > 1 && !this.#getPartStops(index).length) {
