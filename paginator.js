@@ -2304,6 +2304,7 @@ export class Paginator extends HTMLElement {
     #scrollBounds
     #touchState
     #touchScrolled
+    #snapPending = false
     #turnNeedsLayout = false
     #singleSectionTurnPending = false
     #lastVisibleRange
@@ -2585,10 +2586,14 @@ export class Paginator extends HTMLElement {
                 scrolledScrollRelocate()
                 // Backward preloading is handled eagerly in the (non-debounced)
                 // scroll listener below, mirroring the forward buffer.
-            } else if (!this.scrolled && !this.#stabilizing) {
+            } else if (!this.scrolled && !this.#stabilizing && !this.#busy) {
                 // As in scrolled mode, a scroll that settles while a navigation
                 // renders its target is not the reader's position: detecting the
                 // primary view from it would trim the target as off screen.
+                // A drag, pending snap or in-flight turn is not a settled page
+                // either: relocating mid-drag can flip primary onto the section
+                // before, so a restyle under the finger re-anchors there and
+                // shifts the swipe a page early (readest#9394).
                 // A page turn relocates as it scrolls; its own scroll event
                 // lands here too and needs no second pass.
                 if (this.#relocatedAt != null
@@ -3063,6 +3068,23 @@ export class Paginator extends HTMLElement {
                 // non-primary views (preloaded/adjacent) must not scroll
                 if (this.#filling || this.#stabilizing || this.scrolled) return
                 if (this.#primaryIndex === index) {
+                    // A drag, pending snap or in-flight turn owns the offset
+                    // until it settles: re-anchoring under it yanks the page
+                    // back mid-gesture (readest#9394). Re-anchor once idle if
+                    // the reader is still at this view and anchor.
+                    if (this.#busy) {
+                        const anchor = this.#anchor
+                        this.#whenIdle().then(() => {
+                            if (this.#views.get(index) === view
+                                && this.#primaryIndex === index && !this.#busy
+                                && !this.#filling && !this.#stabilizing && !this.scrolled
+                                && this.#anchor === anchor) {
+                                this.#flushRelocate()
+                                this.#scrollToAnchor(this.#anchor)
+                            }
+                        })
+                        return
+                    }
                     this.#flushRelocate()
                     this.#scrollToAnchor(this.#anchor)
                 }
@@ -3123,12 +3145,13 @@ export class Paginator extends HTMLElement {
         // What a finger on the page measured as it went down
         this.#bgAnimContext = null
     }
-    // A turn animates, a finger is down or a page preview shows: the page
-    // must not move under them. A key turn moves it under a resting finger
-    // anyway, so that finger doesn't hold back the layout the turn waits for.
+    // A turn animates, a finger is down, a released drag awaits its snap frame,
+    // or a page preview shows: the page must not move under them. A key turn
+    // moves it under a resting finger anyway, so that finger doesn't hold back
+    // the layout the turn waits for.
     get #busy() {
         return this.#isAnimating || this.#touchState?.active && !this.#turnNeedsLayout
-            || this.#touchScrolled || !!this.#pagePreview
+            || this.#touchScrolled || this.#snapPending || !!this.#pagePreview
     }
     async #whenIdle() {
         while (this.#busy) await yieldToFrame()
@@ -4036,6 +4059,7 @@ export class Paginator extends HTMLElement {
     }
     #onTouchStart(e) {
         this.#waitingSwipe = null
+        this.#snapPending = false
         const previousState = this.#touchState
         const replacementTouch = Boolean(previousState?.active)
         if (replacementTouch) this.#rejectLayeredGesture(previousState)
@@ -4685,7 +4709,9 @@ export class Paginator extends HTMLElement {
         // at this point I'm basically throwing `requestAnimationFrame` at
         // anything that doesn't work
         const snapState = state
+        this.#snapPending = true
         requestAnimationFrame(() => {
+            if (this.#touchState === snapState) this.#snapPending = false
             if (globalThis.visualViewport.scale === 1 && snapState
                 && this.#touchState === snapState) {
                 const { vx, vy, dx, dy, dt } = snapState
@@ -4702,6 +4728,7 @@ export class Paginator extends HTMLElement {
         })
     }
     #onTouchCancel() {
+        this.#snapPending = false
         this.#bgAnimContext = null
         const state = this.#touchState
         if (state) {
@@ -6557,6 +6584,7 @@ export class Paginator extends HTMLElement {
         this.#vtProgrammatic = null
         this.#interruptScrollAnim('abort')
         this.#interruptedSnapTarget = null
+        this.#snapPending = false
         this.#slideTurnId++
         if (transition || this.#vtNamedHost) {
             transition?.ready?.catch(() => {})
