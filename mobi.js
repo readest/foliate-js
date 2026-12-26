@@ -1084,12 +1084,13 @@ class KF8 {
         const results = {}
         const start = this.mobi.headers.kf8.resourceStart
         const end = this.mobi.pdb.numRecords
-        for (let i = start; i < end; i++) {
-            try {
-                const magic = await this.mobi.loadMagic(i)
-                const match = keys.find(key => key === magic)
-                if (match) results[match] = i
-            } catch {}
+        // Read a few headers together, in file order so the last match still wins.
+        for (let i = start; i < end; i += 8) {
+            const length = Math.min(8, end - i)
+            const headers = await Promise.allSettled(Array.from({ length },
+                (_, j) => this.mobi.loadMagic(i + j)))
+            for (const [j, { value }] of headers.entries())
+                if (keys.includes(value)) results[value] = i + j
         }
         return results
     }
