@@ -1370,6 +1370,7 @@ const getDisplayOptions = doc => {
 // remaining `&` that doesn't begin a valid character/entity reference so the
 // document parses instead. Comments go too: `--` is not allowed inside one, and
 // KindleUnpack copies the title into a comment of the OPF, `--` included.
+// A `<!--` in a CDATA section is text, and stays.
 const xmlNamedEntities = {
     nbsp: '&#160;', mdash: '&#8212;', ndash: '&#8211;',
     ldquo: '&#8220;', rdquo: '&#8221;', lsquo: '&#8216;', rsquo: '&#8217;',
@@ -1380,7 +1381,7 @@ const xmlNamedEntities = {
 const SNAPSHOT_VERSION = 2
 
 export const sanitizeXML = str => str
-    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/(<!\[CDATA\[[\s\S]*?\]\]>)|<!--[\s\S]*?-->/g, '$1')
     .replace(/&([a-z]+);/gi, (match, entity) =>
         xmlNamedEntities[entity.toLowerCase()] ?? match)
     .replace(/&(?!#\d+;|#x[0-9a-f]+;|[a-z][a-z0-9]*;)/gi, '&amp;')
