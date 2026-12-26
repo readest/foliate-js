@@ -1368,7 +1368,8 @@ const getDisplayOptions = doc => {
 // `id="Search_&_Rescue"`). A strict XML parser rejects both, failing the whole
 // import. Map the known named entities to numeric refs, then escape any
 // remaining `&` that doesn't begin a valid character/entity reference so the
-// document parses instead.
+// document parses instead. Comments go too: `--` is not allowed inside one, and
+// KindleUnpack copies the title into a comment of the OPF, `--` included.
 const xmlNamedEntities = {
     nbsp: '&#160;', mdash: '&#8212;', ndash: '&#8211;',
     ldquo: '&#8220;', rdquo: '&#8221;', lsquo: '&#8216;', rsquo: '&#8217;',
@@ -1378,7 +1379,8 @@ const xmlNamedEntities = {
 // the shape of `EPUB.snapshot`; a change to it, or to what `#parse` reads, needs a new version
 const SNAPSHOT_VERSION = 2
 
-const sanitizeXMLEntities = str => str
+export const sanitizeXML = str => str
+    .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/&([a-z]+);/gi, (match, entity) =>
         xmlNamedEntities[entity.toLowerCase()] ?? match)
     .replace(/&(?!#\d+;|#x[0-9a-f]+;|[a-z][a-z0-9]*;)/gi, '&amp;')
@@ -1409,7 +1411,7 @@ export class EPUB {
     async #loadXML(uri) {
         const str = await this.loadText(uri)
         if (!str) return null
-        const sanitized = sanitizeXMLEntities(str)
+        const sanitized = sanitizeXML(str)
         const doc = this.parser.parseFromString(sanitized, MIME.XML)
         if (doc.querySelector('parsererror'))
             throw new Error(`XML parsing error: ${uri}
@@ -1648,6 +1650,6 @@ ${doc.querySelector('parsererror').innerText}`)
 //   - `parseEpubMetadataFromXML(xml)`  — raw OPF XML string
 export const getEpubMetadata = opf => getMetadata(opf)
 export const parseEpubMetadataFromXML = xml => {
-    const opf = new DOMParser().parseFromString(sanitizeXMLEntities(xml), 'application/xml')
+    const opf = new DOMParser().parseFromString(sanitizeXML(xml), 'application/xml')
     return getMetadata(opf)
 }
