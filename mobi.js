@@ -970,8 +970,12 @@ class KF8 {
     #tables = {}
     #sections
     #fullRawLength
-    #records = []
-    #recordStarts = [0]
+    #rawHead = new Uint8Array()
+    #rawTail = new Uint8Array()
+    #lastLoadedHead = -1
+    #lastLoadedTail = -1
+    #rawQueue = Promise.resolve()
+    #textRecords = []
     #type = MIME.XHTML
     #inlineMap = new Map()
     constructor(mobi) {
@@ -1133,41 +1137,76 @@ class KF8 {
         return replaceSeries(str, regex, this.loadResource.bind(this))
     }
     #loadTextRecord(index) {
-        return this.#records[index] ??= this.mobi.loadText(index).catch(e => {
-            delete this.#records[index]
+        return this.#textRecords[index] ??= this.mobi.loadText(index).catch(e => {
+            delete this.#textRecords[index]
             throw e
         })
     }
-    async loadRaw(start, end) {
+    // `recordSize` is only the maximum decompressed size of a record. PalmDOC
+    // compressed books fill every record but the last, which shows in the
+    // length of the last one. HUFF/CDIC books (most files from the Amazon
+    // store) cut records a few bytes short.
+    async #hasFullRecords() {
+        if (this.#fullRawLength == null) return false
         const { numTextRecords, recordSize } = this.mobi.headers.palmdoc
-        const starts = this.#recordStarts
-        // A record can be shorter than recordSize. Only jump directly when the
-        // final record leaves exactly enough room for full records before it.
-        if (starts.length === 1 && this.#fullRawLength != null && recordSize) {
-            let last
-            try { last = await this.#loadTextRecord(numTextRecords - 1) }
-            catch { /* An unreadable tail need not block an earlier chapter. */ }
-            if ((numTextRecords - 1) * recordSize + last?.length === this.#fullRawLength) {
-                for (let i = 1; i < numTextRecords; i++) starts[i] = i * recordSize
-                starts[numTextRecords] = this.#fullRawLength
-            }
+        try {
+            const last = await this.#loadTextRecord(numTextRecords - 1)
+            return (numTextRecords - 1) * recordSize + last.length === this.#fullRawLength
+        } catch {
+            // an unreadable last record need not block an earlier chapter
+            return false
         }
-        // Without a complete index, measure only as far as the requested bytes.
-        while (starts.at(-1) < end && starts.length <= numTextRecords) {
-            const i = starts.length - 1
-            const record = await this.#loadTextRecord(i)
-            starts[i + 1] = starts[i] + record.length
-        }
-        const stop = Math.min(end, starts.at(-1))
-        if (start >= stop) return new Uint8Array()
-        const result = new Uint8Array(stop - start)
-        let i = starts.findIndex(pos => pos > start) - 1
-        for (; starts[i] < stop; i++) {
-            const record = await this.#loadTextRecord(i)
-            const offset = starts[i] - start
-            result.set(record.subarray(Math.max(0, -offset), stop - starts[i]), Math.max(0, offset))
-        }
+    }
+    async #loadRawDirect(start, end) {
+        const { numTextRecords, recordSize } = this.mobi.headers.palmdoc
+        const first = Math.floor(start / recordSize)
+        const last = Math.min(Math.ceil(end / recordSize), numTextRecords)
+        const raw = new Uint8Array((last - first) * recordSize)
+        // one at a time: a remote file reads ahead, so the next is often there
+        for (let i = first; i < last; i++)
+            raw.set(await this.#loadTextRecord(i), (i - first) * recordSize)
+        return raw.slice(start - first * recordSize, end - first * recordSize)
+    }
+    // `#loadRawLocked` appends records to `#rawHead` / `#rawTail` across an
+    // `await`, so overlapping calls would interleave and land the records in
+    // completion order instead of index order, shifting every byte offset
+    // after the first out-of-order append. That never showed up when the book
+    // is an in-memory `File` (slices settle in issue order), but a file read
+    // through ranged requests finishes out of order, and the renderer does
+    // overlap loads — it preloads the adjacent section while another one is
+    // still loading. Serialize on a promise chain so the walk stays ordered;
+    // whichever call runs second usually finds its window already buffered.
+    async loadRaw(start, end) {
+        if (await this.#hasFullRecords()) return this.#loadRawDirect(start, end)
+        const result = this.#rawQueue.then(() => this.#loadRawLocked(start, end))
+        this.#rawQueue = result.then(() => {}, () => {})
         return result
+    }
+    async #loadRawLocked(start, end) {
+        // here we load either from the front or back until we have reached the
+        // required offsets; at worst you'd have to load half the book at once
+        const distanceHead = end - this.#rawHead.length
+        const distanceEnd = this.#fullRawLength == null ? Infinity
+            : (this.#fullRawLength - this.#rawTail.length) - start
+        // load from the start
+        if (distanceHead < 0 || distanceHead < distanceEnd) {
+            while (this.#rawHead.length < end) {
+                const data = await this.mobi.loadText(this.#lastLoadedHead + 1)
+                this.#lastLoadedHead++
+                this.#rawHead = concatTypedArray(this.#rawHead, data)
+            }
+            return this.#rawHead.slice(start, end)
+        }
+        // load from the end
+        while (this.#fullRawLength - this.#rawTail.length > start) {
+            const index = this.mobi.headers.palmdoc.numTextRecords - 1
+                - (this.#lastLoadedTail + 1)
+            const data = await this.mobi.loadText(index)
+            this.#lastLoadedTail++
+            this.#rawTail = concatTypedArray(data, this.#rawTail)
+        }
+        const rawTailStart = this.#fullRawLength - this.#rawTail.length
+        return this.#rawTail.slice(start - rawTailStart, end - rawTailStart)
     }
     loadFlow(index) {
         if (index < 0xffffffff)
