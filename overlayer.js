@@ -1,8 +1,6 @@
 const createSVGElement = tag =>
     document.createElementNS('http://www.w3.org/2000/svg', tag)
 
-let overlayerCounter = 0
-
 // The page a rect sits in. The paginator sizes the root to a single page and
 // lets the rest overflow it, so the root box tiles the pages along either
 // axis, in either direction; in scrolled mode the root is the whole document.
@@ -163,43 +161,24 @@ export class Overlayer {
     #svg = createSVGElement('svg')
     #map = new Map()
     #doc = null
-    #clipPath = null
-    #clipPathPath = null
-    #clipPathId
 
     constructor(doc) {
         this.#doc = doc
-        this.#clipPathId = `foliate-loupe-clip-${overlayerCounter++}`
         Object.assign(this.#svg.style, {
             position: 'absolute', top: '0', left: '0',
             width: '100%', height: '100%',
             pointerEvents: 'none',
         })
-
-        // Create a clipPath to cut a hole for the loupe.
-        // We use clip-rule="evenodd" with a large outer rect and inner circle
-        // to create the hole effect efficiently without mask compositing.
-        const defs = createSVGElement('defs')
-        this.#clipPath = createSVGElement('clipPath')
-        this.#clipPath.setAttribute('id', this.#clipPathId)
-        this.#clipPath.setAttribute('clipPathUnits', 'userSpaceOnUse')
-
-        this.#clipPathPath = createSVGElement('path')
-        this.#clipPathPath.setAttribute('clip-rule', 'evenodd')
-        this.#clipPathPath.setAttribute('fill-rule', 'evenodd') // for older renderers
-
-        this.#clipPath.append(this.#clipPathPath)
-        defs.append(this.#clipPath)
-        this.#svg.append(defs)
     }
 
+    // Cut a capsule-shaped hole for the loupe, centred at (cx, cy), in CSS pixels.
+    // As a CSS shape: with a reference to an SVG clipPath, WebKit draws all
+    // highlights again whenever the hole moves.
     setHole(cx, cy, w, h, r) {
-        // Define a path with a large outer rect and a capsule-shaped hole.
-        // The capsule is a rounded rectangle (stadium shape) centred at (cx, cy).
-        const outer = 'M -2000000 -2000000 H 4000000 V 4000000 H -2000000 Z'
+        const { width, height } = this.#svg.getBoundingClientRect()
         const hw = w / 2, hh = h / 2
         const cr = Math.min(r, hw, hh) // clamp corner radius
-        const inner = `M ${cx - hw + cr} ${cy - hh}`
+        const hole = `M ${cx - hw + cr} ${cy - hh}`
             + ` H ${cx + hw - cr}`
             + ` A ${cr} ${cr} 0 0 1 ${cx + hw} ${cy - hh + cr}`
             + ` V ${cy + hh - cr}`
@@ -208,16 +187,11 @@ export class Overlayer {
             + ` A ${cr} ${cr} 0 0 1 ${cx - hw} ${cy + hh - cr}`
             + ` V ${cy - hh + cr}`
             + ` A ${cr} ${cr} 0 0 1 ${cx - hw + cr} ${cy - hh} Z`
-        this.#clipPathPath.setAttribute('d', `${outer} ${inner}`)
-
-        this.#svg.setAttribute('clip-path', `url(#${this.#clipPathId})`)
-        this.#svg.style.webkitClipPath = `url(#${this.#clipPathId})`
+        this.#svg.style.clipPath = `path(evenodd, "M 0 0 H ${width} V ${height} H 0 Z ${hole}")`
     }
 
     clearHole() {
-        this.#svg.removeAttribute('clip-path')
-        this.#svg.style.webkitClipPath = ''
-        this.#clipPathPath.removeAttribute('d')
+        this.#svg.style.clipPath = ''
     }
 
     get element() {

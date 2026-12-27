@@ -1,3 +1,4 @@
+import { Loupe } from './loupe.js'
 import { CHUNK_ATTRIBUTE, splitSection } from './section-chunks.js'
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -2037,150 +2038,35 @@ class View {
     get overlayer() {
         return this.#overlayer
     }
-    #loupeEl = null
-    #loupeScaler = null
-    #loupeCursor = null
+    #loupe = new Loupe()
     // Show a magnifier loupe inside the iframe document.
     // winX/winY are in main-window (screen) coordinates.
-    showLoupe(winX, winY, { isVertical, color, gap, margin, radius, magnification }) {
+    showLoupe(winX, winY, options) {
         const doc = this.document
         if (!doc) return
-
-        const frameRect = this.#iframe.getBoundingClientRect()
-        // Cursor in iframe-viewport coordinates.
-        const vpX = winX - frameRect.left
-        const vpY = winY - frameRect.top
-
-        // Cursor in document coordinates (accounts for scroll).
-        const scrollX = doc.scrollingElement?.scrollLeft ?? 0
-        const scrollY = doc.scrollingElement?.scrollTop ?? 0
-        const docX = vpX + scrollX
-        const docY = vpY + scrollY
-
-        const MAGNIFICATION = magnification
-        const MARGIN = margin
-
-        // Capsule dimensions: elongated along the reading direction.
-        // For horizontal text the capsule is wider; for vertical it is taller.
-        const shortSide = radius * 2
-        const longSide  = Math.round(radius * 3.6)
-        const loupeW = isVertical ? shortSide : longSide
-        const loupeH = isVertical ? longSide  : shortSide
-        const halfW = loupeW / 2
-        const halfH = loupeH / 2
-        const borderRadius = shortSide / 2  // fully rounded ends
-
-        // Position loupe above the cursor (or to the left for vertical text).
-        const GAP = gap
-        let loupeLeft = isVertical ? vpX - loupeW - GAP : vpX - halfW
-        let loupeTop  = isVertical ? vpY - halfH        : vpY - loupeH - GAP
-        loupeLeft = Math.max(MARGIN, Math.min(loupeLeft, frameRect.width  - loupeW - MARGIN))
-        loupeTop  = Math.max(MARGIN, Math.min(loupeTop,  frameRect.height - loupeH - MARGIN))
-
-        // CSS-transform math: map document point (docX, docY) to loupe centre.
-        //   visual_pos = offset + coord × MAGNIFICATION = halfW (or halfH)
-        //   ⟹ offset = half − coord × MAGNIFICATION
-        const offsetX = halfW - docX * MAGNIFICATION
-        const offsetY = halfH - docY * MAGNIFICATION
-
-        // Build the loupe DOM once per drag; moves only reposition it.
-        if (!this.#loupeEl || !this.#loupeEl.isConnected) {
-            this.#loupeEl = doc.createElement('div')
-
-            // Clone the live body once — inside the iframe the epub's CSS
-            // variables, @font-face fonts, and styles apply automatically.
-            const bodyClone = doc.body.cloneNode(true)
-
-            // Wrap the clone in a div that replicates documentElement's inline
-            // styles (column-width, column-gap, padding, height, etc.) so text
-            // flows with the same column layout as the original document.
-            const htmlWrapper = doc.createElement('div')
-            htmlWrapper.style.cssText = doc.documentElement.style.cssText
-            // expand() constrains documentElement's page-axis dimension to one
-            // page size (width for horizontal, height for vertical).  Override
-            // with the full scroll dimension so all columns are rendered.
-            if (this.#pagesDown)
-                htmlWrapper.style.height = `${doc.documentElement.scrollHeight}px`
-            else
-                htmlWrapper.style.width = `${doc.documentElement.scrollWidth}px`
-            htmlWrapper.appendChild(bodyClone)
-
-            this.#loupeScaler = doc.createElement('div')
-            this.#loupeScaler.appendChild(htmlWrapper)
-
-            const cursorLen = Math.round(shortSide * 0.44)
-            this.#loupeCursor = doc.createElement('div')
-            this.#loupeCursor.style.cssText = isVertical
-                ? `position:absolute;left:calc(50% - ${cursorLen / 2}px);top:50%;`
-                + `margin-top:-1px;width:${cursorLen}px;height:2px;background:${color};pointer-events:none;z-index:1;box-sizing:border-box;`
-                : `position:absolute;left:50%;top:calc(50% - ${cursorLen / 2}px);`
-                + `margin-left:-1px;width:2px;height:${cursorLen}px;background:${color};pointer-events:none;z-index:1;box-sizing:border-box;`
-
-            this.#loupeEl.appendChild(this.#loupeScaler)
-            this.#loupeEl.appendChild(this.#loupeCursor)
-            doc.documentElement.appendChild(this.#loupeEl)
-
-            // Static loupe shell styles (set once).
-            this.#loupeEl.style.cssText = `
-                position: absolute;
-                width: ${loupeW}px;
-                height: ${loupeH}px;
-                border-radius: ${borderRadius}px;
-                overflow: hidden;
-                border: 2.5px solid ${color};
-                box-shadow: 0 6px 24px rgba(0,0,0,0.28);
-                background-color: var(--theme-bg-color);
-                z-index: 9999;
-                pointer-events: none;
-                user-select: none;
-                box-sizing: border-box;
-                contain: strict;
-            `
-
-            // Static scaler styles (set once; only left/top change per move).
-            this.#loupeScaler.style.cssText = `
-                position: absolute;
-                transform: scale(${MAGNIFICATION});
-                transform-origin: 0 0;
-                pointer-events: none;
-            `
-        }
-
-        // Update only the dynamic position values (fast path on every move).
-        this.#loupeScaler.style.left = `${offsetX}px`
-        this.#loupeScaler.style.top = `${offsetY}px`
-        this.#loupeScaler.style.width = `${doc.documentElement.scrollWidth}px`
-        this.#loupeScaler.style.height = `${doc.documentElement.scrollHeight}px`
-        this.#loupeEl.style.left = `${loupeLeft + scrollX}px`
-        this.#loupeEl.style.top = `${loupeTop + scrollY}px`
-
-        // Cut a capsule-shaped hole in the overlayer so highlights don't paint
-        // over the loupe.
-        if (this.#overlayer) {
-            const overlayerRect = this.#overlayer.element.getBoundingClientRect()
-            const dx = frameRect.left - overlayerRect.left
-            const dy = frameRect.top - overlayerRect.top
-
-            const pad = 3
-            const cx = loupeLeft + halfW + dx
-            const cy = loupeTop + halfH + dy
-
-            this.#overlayer.setHole(cx, cy, loupeW + pad * 2, loupeH + pad * 2, borderRadius + pad)
-        }
+        this.#loupe.show(doc, winX, winY, {
+            ...options,
+            overlayer: this.#overlayer,
+            build: () => {
+                // Wrap the clone in a div that replicates documentElement's inline
+                // styles (column-width, column-gap, padding, height, etc.) so text
+                // flows with the same column layout as the original document.
+                const htmlWrapper = doc.createElement('div')
+                htmlWrapper.style.cssText = doc.documentElement.style.cssText
+                // expand() constrains documentElement's page-axis dimension to one
+                // page size (width for horizontal, height for vertical).  Override
+                // with the full scroll dimension so all columns are rendered.
+                if (this.#pagesDown)
+                    htmlWrapper.style.height = `${doc.documentElement.scrollHeight}px`
+                else
+                    htmlWrapper.style.width = `${doc.documentElement.scrollWidth}px`
+                htmlWrapper.append(doc.body.cloneNode(true))
+                return htmlWrapper
+            },
+        })
     }
-    // Drop the body clone instead of keeping it hidden for the next drag: it
-    // would miss any layout or content change in between and show other text
-    // than the text under the handle (readest/readest#8622). Showing a hidden
-    // clone costs nearly as much, since it has to be laid out again anyway.
     hideLoupe() {
-        if (this.#loupeEl) {
-            this.#loupeEl.remove()
-            this.#loupeEl = null
-            this.#loupeScaler = null
-            this.#loupeCursor = null
-        }
-        if (this.#overlayer)
-            this.#overlayer.clearHole()
+        this.#loupe.hide()
     }
     destroy() {
         if (this.document?.body) this.#observer.unobserve(this.document.body)
@@ -2296,6 +2182,7 @@ export class Paginator extends HTMLElement {
     #turnAt = 0 // when the latest turn started
     #turnShown = false // the page the latest turn scrolled to is on screen
     #pagePreview = null
+    #previewShift = 0
     #cancelPagePreview = null
     #styles
     #styleMap = new WeakMap()
@@ -2304,6 +2191,17 @@ export class Paginator extends HTMLElement {
     #scrollBounds
     #touchState
     #touchScrolled
+    // Scrolled, in WebKit: a finger is down, or the page it scrolled hasn't
+    // come to rest. iOS scrolls to where the finger is, so an offset set from
+    // script lasts one frame, and one set while the page glides after a flick
+    // stops it. No section before the text in view may come or go meanwhile:
+    // each one that did moved the text by its size.
+    #fingerScrolls = false
+    // Until `scrollend`, where there is one. A finger that catches a gliding
+    // page sends no touch events, and may rest on it with no scroll events.
+    #scrolling = false
+    #settleScroll
+    #webkit
     #snapPending = false
     #turnNeedsLayout = false
     #singleSectionTurnPending = false
@@ -2369,6 +2267,7 @@ export class Paginator extends HTMLElement {
     // forcing a fresh style+layout read every frame; null when not animating.
     #bgAnimContext = null
     #filling = false // true while #fillVisibleArea is running
+    #loadedNearby = false // a section loaded since shows near the page in view
     #fillPromise = null // tracks in-progress #fillVisibleArea for awaiting
     #loadingSections = [] // the sections #loadAdjacentSection is loading
     #turnsWaiting = 0 // page turns waiting for #fillPromise
@@ -2554,8 +2453,8 @@ export class Paginator extends HTMLElement {
         // Off in WebKit, rather than only not trusted, so the strip isn't
         // corrected twice once WebKit does anchor it (#foldsStripChange).
         // Chromium names AppleWebKit too, and then Chrome.
-        if (/AppleWebKit(?!.*Chrome)/.test(navigator.userAgent))
-            this.#container.style.overflowAnchor = 'none'
+        this.#webkit = /AppleWebKit(?!.*Chrome)/.test(navigator.userAgent)
+        if (this.#webkit) this.#container.style.overflowAnchor = 'none'
         this.#header = this.#root.getElementById('header')
         this.#footer = this.#root.getElementById('footer')
         this.#outer = this.#root.getElementById('outer')
@@ -2582,10 +2481,18 @@ export class Paginator extends HTMLElement {
         const debouncedScroll = debounce(() => {
             if (this.#pagePreview) return
             scrollBurstStart = null
+            const rested = this.#fingerScrolls && !this.#touchState?.active && !this.#scrolling
+            if (rested) this.#fingerScrolls = false
             if (this.scrolled && !this.#isAnimating) {
                 scrolledScrollRelocate()
                 // Backward preloading is handled eagerly in the (non-debounced)
-                // scroll listener below, mirroring the forward buffer.
+                // scroll listener below, mirroring the forward buffer, except
+                // for what a finger held back.
+                if (rested) {
+                    this.#trimDistantViews()
+                    Promise.resolve(this.#filling ? this.#fillPromise : null)
+                        .then(() => this.#preloadBehind())
+                }
             } else if (!this.scrolled && !this.#stabilizing && !this.#busy) {
                 // As in scrolled mode, a scroll that settles while a navigation
                 // renders its target is not the reader's position: detecting the
@@ -2614,7 +2521,13 @@ export class Paginator extends HTMLElement {
                 this.#afterScroll('container-scroll', place)
             }
         }, 250)
+        this.#settleScroll = debouncedScroll
+        this.#container.addEventListener('scrollend', () => {
+            this.#scrolling = false
+            if (this.#fingerScrolls) this.#settleScroll()
+        })
         this.#container.addEventListener('scroll', () => {
+            this.#scrolling = 'onscrollend' in window
             // The browser can scroll the container too (focus, a find).
             this.#syncOuter()
             if (this.#pagePreview) return
@@ -2644,41 +2557,12 @@ export class Paginator extends HTMLElement {
                         if (nextIdx != null && !this.#views.has(nextIdx) && this.#isSameDirection(nextIdx)) {
                             this.#filling = true
                             this.#fillPromise = this.#loadAdjacentSection(nextIdx, { preload: true })
-                                .finally(() => {
-                                    this.#filling = false
-                                    this.dispatchEvent(new Event('stabilized'))
-                                })
+                                .finally(() => this.#endFill())
                         }
                     }
                 }
             }
-            // Preload backward when fewer than minPages behind, mirroring the
-            // forward buffer so scrolling up never dead-ends at the top with the
-            // previous section unloaded (readest/readest#4112). The
-            // #loadAdjacentSection scroll compensation keeps the viewport
-            // anchored as the section is inserted above.
-            if (this.scrolled && !this.noPreload && !this.noContinuousScroll
-                && !this.#filling && !this.#stabilizing) {
-                const minPages = 5
-                const pagesBehind = this.size > 0
-                    ? Math.floor(this.#renderedStart / this.size)
-                    : 0
-                if (pagesBehind < minPages) {
-                    const sorted = this.#sortedViews
-                    const firstIndex = sorted[0]?.[0]
-                    if (firstIndex != null) {
-                        const prevIdx = this.#adjacentIndex(-1, firstIndex)
-                        if (prevIdx != null && !this.#views.has(prevIdx) && this.#isSameDirection(prevIdx)) {
-                            this.#filling = true
-                            this.#fillPromise = this.#loadAdjacentSection(prevIdx, { preload: true })
-                                .finally(() => {
-                                    this.#filling = false
-                                    this.dispatchEvent(new Event('stabilized'))
-                                })
-                        }
-                    }
-                }
-            }
+            this.#preloadBehind()
             // A scroll that never pauses — the Auto Scroll reading mode, a
             // held scroll key — resets the trailing debounce forever, so the
             // scrolled-mode relocate (and with it reading progress) would only
@@ -2892,6 +2776,14 @@ export class Paginator extends HTMLElement {
         this.#transformTarget?.removeEventListener('data', this.#transformCSS)
         this.#transformTarget = book.transformTarget
         this.#transformTarget?.addEventListener('data', this.#transformCSS)
+    }
+    // The open book got more sections after its last one: the views on show
+    // stay, and the next section loads behind them, ready for a swipe or scroll
+    extend(book) {
+        this.open(book)
+        // A load still running may be past looking for more sections
+        this.#fillPromise = Promise.resolve(this.#filling ? this.#fillPromise : null)
+            .then(() => this.#preloadNext())
     }
     #transformTarget
     #transformCSS = ({ detail }) => {
@@ -4059,6 +3951,7 @@ export class Paginator extends HTMLElement {
     }
     #onTouchStart(e) {
         this.#waitingSwipe = null
+        if (this.scrolled && this.#webkit) this.#fingerScrolls = true
         this.#snapPending = false
         const previousState = this.#touchState
         const replacementTouch = Boolean(previousState?.active)
@@ -4597,6 +4490,8 @@ export class Paginator extends HTMLElement {
         this.#bgAnimContext = null
         const state = this.#touchState
         if (state) state.active = false
+        // A finger that lifts from a page at rest makes no scroll event
+        if (this.#fingerScrolls) this.#settleScroll()
         if (state?.blocked) {
             this.#touchScrolled = false
             // A second finger may have joined a touch that took over a turn.
@@ -4737,6 +4632,7 @@ export class Paginator extends HTMLElement {
             if (state.pull) this.#settleSectionPull(state.pull, false)
             state.pull = null
         }
+        if (this.#fingerScrolls) this.#settleScroll()
         if (state?.blocked) {
             this.#touchScrolled = false
             // A second finger may have joined a touch that took over a turn.
@@ -5312,6 +5208,39 @@ export class Paginator extends HTMLElement {
             offset += viewSize
         }
     }
+    // Preload backward when fewer than minPages behind, mirroring the
+    // forward buffer so scrolling up never dead-ends at the top with the
+    // previous section unloaded (readest/readest#4112). The
+    // #loadAdjacentSection scroll compensation keeps the viewport
+    // anchored as the section is inserted above.
+    #preloadBehind() {
+        if (this.scrolled && !this.noPreload && !this.noContinuousScroll
+            && !this.#filling && !this.#stabilizing && !this.#fingerScrolls) {
+            const minPages = 5
+            const pagesBehind = this.size > 0
+                ? Math.floor(this.#renderedStart / this.size)
+                : 0
+            if (pagesBehind < minPages) {
+                const sorted = this.#sortedViews
+                const firstIndex = sorted[0]?.[0]
+                if (firstIndex != null) {
+                    const prevIdx = this.#adjacentIndex(-1, firstIndex)
+                    if (prevIdx != null && !this.#views.has(prevIdx) && this.#isSameDirection(prevIdx)) {
+                        this.#filling = true
+                        this.#fillPromise = this.#loadAdjacentSection(prevIdx, { preload: true })
+                            .finally(() => this.#endFill())
+                    }
+                }
+            }
+        }
+    }
+    // `samePages`: no section loaded shows within two pages of the one in view,
+    // so the pictures a host keeps of those pages still match them (readest#9719)
+    #endFill() {
+        const samePages = !this.#loadedNearby
+        this.#filling = this.#loadedNearby = false
+        this.dispatchEvent(new CustomEvent('stabilized', { detail: { samePages } }))
+    }
     // Pre-load adjacent sections from the current primary so the
     // next/prev sections are ready when the user paginates.
     // Does NOT re-scroll to avoid fighting with the user's current
@@ -5347,8 +5276,7 @@ export class Paginator extends HTMLElement {
             // re-scrolling to a stale anchor position.
             await new Promise(r => requestAnimationFrame(r))
         } finally {
-            this.#filling = false
-            this.dispatchEvent(new Event('stabilized'))
+            this.#endFill()
         }
         // The turn into another section that started this preload couldn't
         // start the load of the one before (#afterScroll skips it while
@@ -5385,8 +5313,7 @@ export class Paginator extends HTMLElement {
         this.#filling = true
         const promise = this.#preloadPrev(count).finally(() => {
             if (this.#prevPreload?.promise === promise) this.#prevPreload = null
-            this.#filling = false
-            this.dispatchEvent(new Event('stabilized'))
+            this.#endFill()
         })
         this.#prevPreload = { count, promise }
         this.#fillPromise = promise
@@ -5815,6 +5742,12 @@ export class Paginator extends HTMLElement {
             // previous section (readest/readest#4112). Capture the scroll position
             // before the insertion so it can be restored once the view renders.
             const isPrepend = this.scrolled && firstIndex != null && index < firstIndex
+            // A finger went down since: it loads again once the page rests
+            const held = () => preload && isPrepend && this.#fingerScrolls
+            if (held()) {
+                section.unload?.()
+                return
+            }
             startBefore = isPrepend ? this.#renderedStart : 0
             // It ends on the side of a spread the text after it starts on,
             // which a spine spread property already keeps
@@ -5888,12 +5821,12 @@ export class Paginator extends HTMLElement {
                     // Near the viewport this is required content, not spare
                     // buffer. Holding it back exposes an unrendered placeholder
                     // and can make boundary navigation skip the section.
-                    if (this.#getViewOffset(index) <= this.#renderedEnd + this.size) return
+                    if (!held() && this.#getViewOffset(index) <= this.#renderedEnd + this.size) return
                     // A hidden page runs no frames, and has no touch or
                     // animation to wait out.
                     if (document.hidden) return
                     await new Promise(resolve => requestAnimationFrame(resolve))
-                    idleFrames = this.#touchState?.active || this.#isAnimating ? 0 : idleFrames + 1
+                    idleFrames = this.#touchState?.active || this.#isAnimating || held() ? 0 : idleFrames + 1
                 }
             })
             if (this.#views.get(index) !== view) return
@@ -5918,6 +5851,10 @@ export class Paginator extends HTMLElement {
             // suppression at scrollTop 0 and is a no-op when anchoring already
             // handled the shift (correction ≈ 0).
             compensatePrepend()
+            const start = this.#getViewOffset(index)
+            const end = start + view.element.getBoundingClientRect()[this.sideProp]
+            if (start < this.#renderedEnd + this.size * 2 - 1
+                && end > this.#renderedStart - this.size * 2 + 1) this.#loadedNearby = true
             this.dispatchEvent(new CustomEvent('create-overlayer', {
                 detail: {
                     doc: view.document, index: this.#spineOf(index),
@@ -5933,6 +5870,7 @@ export class Paginator extends HTMLElement {
                 else if (index === this.#primaryIndex) this.#scrollToAnchor(this.#anchor, reason)
             }
         } catch (e) {
+            this.#loadedNearby = true
             if (keepPage) this.#failedPrev.set(index, count)
             console.warn(e)
             console.warn(new Error(`Failed to load adjacent section ${index}`))
@@ -5988,7 +5926,7 @@ export class Paginator extends HTMLElement {
                 this.#scrollToAnchor(this.#anchor)
             }
         } finally {
-            this.#filling = false
+            this.#filling = this.#loadedNearby = false
             // Emit stabilized so post-layout processing (e.g. warichu)
             // runs for newly loaded adjacent sections.
             this.dispatchEvent(new Event('stabilized'))
@@ -6021,6 +5959,7 @@ export class Paginator extends HTMLElement {
         // started: shifting it under them would land on another page. A
         // later turn releases them instead.
         if (!this.scrolled && (this.#isAnimating || this.#touchScrolled)) return
+        if (this.#fingerScrolls) return
         const edge = () => primary.element.getBoundingClientRect()[this.sideProp === 'width' ? 'x' : 'y']
         const viewportStart = this.#renderedStart
         const behind = []
@@ -6414,6 +6353,10 @@ export class Paginator extends HTMLElement {
         }
         return null
     }
+    // How far a page preview has scrolled the views from the page in view
+    get previewShift() {
+        return this.#previewShift
+    }
     async previewPage(forward, capture, signal) {
         if (signal?.aborted || this.#pagePreview || this.#locked || this.#stabilizing || this.#touchScrolled) return null
         const delta = forward ? 1 : -1
@@ -6433,6 +6376,7 @@ export class Paginator extends HTMLElement {
             if (restored) return
             restored = true
             this.containerPosition = position
+            this.#previewShift = 0
             this.#replaceBackground()
             this.dispatchEvent(new CustomEvent('preview', { detail: null }))
         }
@@ -6443,6 +6387,7 @@ export class Paginator extends HTMLElement {
         try {
             const page = this.#renderedPage + delta
             this.containerPosition = this.size * (this.#rtl ? -page : page)
+            this.#previewShift = this.containerPosition - position
             this.#replaceBackground()
             // Lets the host's page chrome show this page until restore
             this.dispatchEvent(new CustomEvent('preview', { detail: this.#previewLocation() }))
