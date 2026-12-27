@@ -424,7 +424,7 @@ export class FixedLayout extends HTMLElement {
     // Whether the mouse is dragging the strip (see #dragByPicture)
     #dragging = false
     #turnStarted = false
-    #wheelGesture = { handled: 0, happened: 0, travel: 0, spent: false }
+    #wheelGesture = { handled: 0, happened: 0, travel: 0, spent: false, speeds: [], high: 0, low: 0 }
     // The live pinch: where it began and the box of the pages then, in view
     // coordinates. In scroll mode it also suppresses page load/eviction so the
     // placeholder layout (and thus scrollTop) can't drift mid-pinch, which would
@@ -1733,9 +1733,20 @@ export class FixedLayout extends HTMLElement {
         const handled = performance.now()
         const happened = (e.view ?? window).performance.timeOrigin + e.timeStamp
         const last = this.#wheelGesture
-        if (Math.min(handled - last.handled, happened - last.happened) > 200)
-            this.#wheelGesture = { travel: 0, spent: false }
-        const gesture = Object.assign(this.#wheelGesture, { handled, happened })
+        const paused = Math.min(handled - last.handled, happened - last.happened) > 200
+        // Lines count as 40 px
+        const distance = e.deltaY * (e.deltaMode ? 40 : 1)
+        // A trackpad is swiped anew before the momentum of the last swipe, which
+        // only dies down, has ended: the wheel was slowing down and speeds up.
+        // The middle of five speeds, in px per ms, leaves out a stray one.
+        const speeds = [...paused ? [] : last.speeds,
+            Math.abs(distance) / clamp(happened - last.happened, 8, 200)].slice(-5)
+        const speed = speeds.length < 5 ? 0 : [...speeds].sort((a, b) => a - b)[2]
+        const swiped = last.spent && last.low < last.high * 0.6 && speed > last.low * 1.75 + 0.2
+        if (paused || swiped) this.#wheelGesture = { travel: 0, spent: false, high: 0, low: 0 }
+        const gesture = Object.assign(this.#wheelGesture, { handled, happened, speeds })
+        gesture.low = speed > gesture.high ? speed : Math.min(gesture.low, speed)
+        gesture.high = Math.max(gesture.high, speed)
         const step = Math.sign(e.deltaY)
         const { index, left } = this.#leftOfScrollPage(step)
         if (left > 1 && !this.#getPartStops(index).length) {
@@ -1744,8 +1755,8 @@ export class FixedLayout extends HTMLElement {
             return
         }
         e.preventDefault()
-        // Lines count as 40 px. Less than 30 px is a brush of the trackpad.
-        gesture.travel += e.deltaY * (e.deltaMode ? 40 : 1)
+        // Less than 30 px is a brush of the trackpad.
+        gesture.travel += distance
         if (gesture.spent || Math.abs(gesture.travel) < 30) return
         gesture.spent = true
         this.#turnScrollPage(step)
