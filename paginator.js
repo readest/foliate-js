@@ -5966,7 +5966,7 @@ export class Paginator extends HTMLElement {
                 this.#scrollToAnchor(this.#anchor)
             }
         } finally {
-            this.#filling = false
+            this.#filling = this.#loadedNearby = false
             // Emit stabilized so post-layout processing (e.g. warichu)
             // runs for newly loaded adjacent sections.
             this.dispatchEvent(new Event('stabilized'))
