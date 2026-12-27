@@ -2926,7 +2926,8 @@ export class Paginator extends HTMLElement {
                     ? this.containerPosition : null
                 const before = !this.scrolled && !this.#relayingOut
                     && index < this.#primaryIndex
-                place = keepPage && before ? this.#pagePlace() : null
+                // In more columns #layOutViewsAfter keeps the page
+                place = before && (keepPage || this.columnCount < 2) ? this.#pagePlace() : null
                 // A turn or a finger moving the page can't have it shift under
                 // them: lay the view out once they are done
                 if (before && this.#busy) {
