@@ -1,4 +1,5 @@
 import 'construct-style-sheets-polyfill'
+import { Loupe } from './loupe.js'
 
 const parseViewport = str => str
     ?.split(/[,;\s]/) // NOTE: technically, only the comma is valid
@@ -271,6 +272,35 @@ export const computeSpreadInlineMargins = (portrait) => portrait
         right: { marginInlineStart: '', marginInlineEnd: 'auto' },
     }
 
+// A loupe over a PDF page copies only the part it shows, off the canvases on
+// screen: the page's whole bitmap can take tens of megabytes. The reader's
+// colors for a page go by this id.
+const buildCanvasCopy = doc => {
+    const layer = doc.createElement('div')
+    layer.id = 'canvas'
+    layer.style.position = 'absolute'
+    const canvas = doc.createElement('canvas')
+    canvas.style.cssText = 'display: block; width: 100%; height: 100%'
+    layer.append(canvas)
+    return layer
+}
+const drawCanvasCopy = (page, layer, { left, top, width, height, zoom }) => {
+    Object.assign(layer.style, {
+        left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px`,
+    })
+    const canvas = layer.firstChild
+    canvas.width = Math.ceil(width * zoom * devicePixelRatio)
+    canvas.height = Math.ceil(height * zoom * devicePixelRatio)
+    const context = canvas.getContext('2d')
+    context.scale(canvas.width / width, canvas.height / height)
+    // The sharper copy of what is on screen comes after the page, and covers it
+    for (const source of page.querySelectorAll('canvas')) {
+        const rect = source.getBoundingClientRect()
+        if (source.width && source.height) context.drawImage(source,
+            rect.left - left, rect.top - top, rect.width, rect.height)
+    }
+}
+
 // Align the SVG overlayer's coord system with the iframe's unscaled content.
 // When the iframe is visually scaled via CSS transform (non-PDF path),
 // getClientRects() inside the iframe returns positions in the iframe's native
@@ -388,7 +418,7 @@ export class FixedLayout extends HTMLElement {
     // Whether the mouse is dragging the strip (see #dragByPicture)
     #dragging = false
     #turnStarted = false
-    #wheelGesture = { time: 0, travel: 0, spent: false }
+    #wheelGesture = { handled: 0, happened: 0, travel: 0, spent: false }
     // The live pinch: where it began and the box of the pages then, in view
     // coordinates. In scroll mode it also suppresses page load/eviction so the
     // placeholder layout (and thus scrollTop) can't drift mid-pinch, which would
@@ -634,9 +664,10 @@ export class FixedLayout extends HTMLElement {
     }
     attributeChangedCallback(name, oldValue, value) {
         // A resize can move the scale factor off its attribute (#holdScale),
-        // so a scale factor is compared with the one in use.
+        // so a scale factor is compared with the one in use. Setting `spread`
+        // again pairs the pages again after a section's `pageSpread` changed.
         if (name === 'scale-factor' ? parseFloat(value) / 100 === this.#scaleFactor
-            : oldValue === value) return
+            : name !== 'spread' && oldValue === value) return
         if (this.#pageTurn && !this.#pageTurn.committing) this.cancelPageTurn()
         switch (name) {
             case 'zoom':
@@ -1649,10 +1680,16 @@ export class FixedLayout extends HTMLElement {
     // with that page.
     #handleTurnWheel = e => {
         if (!this.#stopsAtPages || e.ctrlKey || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return
-        const now = performance.now()
-        if (now - this.#wheelGesture.time > 200) this.#wheelGesture = { travel: 0, spent: false }
-        const gesture = this.#wheelGesture
-        gesture.time = now
+        // While the page is busy, say drawing the page just turned to, the next
+        // event is handled late, and the browser merges those behind it into
+        // one that happened late. Only a pause in both times ends a gesture.
+        // Each page's document has a clock of its own.
+        const handled = performance.now()
+        const happened = (e.view ?? window).performance.timeOrigin + e.timeStamp
+        const last = this.#wheelGesture
+        if (Math.min(handled - last.handled, happened - last.happened) > 200)
+            this.#wheelGesture = { travel: 0, spent: false }
+        const gesture = Object.assign(this.#wheelGesture, { handled, happened })
         const step = Math.sign(e.deltaY)
         const { index, left } = this.#leftOfScrollPage(step)
         if (left > 1 && !this.#getPartStops(index).length) {
@@ -2832,6 +2869,37 @@ export class FixedLayout extends HTMLElement {
                     overlayer: index != null ? this.#overlayers.get(index) : undefined,
                 }
             })
+    }
+    #loupe = new Loupe()
+    // Show a magnifier over the page at a point in window coordinates
+    showLoupe(winX, winY, options) {
+        const page = this.getContents().find(({ doc }) => {
+            const rect = doc?.defaultView?.frameElement.getBoundingClientRect()
+            return rect && winX >= rect.left && winX <= rect.right
+                && winY >= rect.top && winY <= rect.bottom
+        })
+        if (!page) return this.hideLoupe()
+        const { doc, overlayer } = page
+        const frame = doc.defaultView.frameElement
+        const rect = frame.getBoundingClientRect()
+        const host = this.getBoundingClientRect()
+        const layer = doc.querySelector('#canvas')
+        this.#loupe.show(doc, winX, winY, {
+            ...options,
+            overlayer,
+            // A page zoomed in on goes past the screen
+            bounds: {
+                left: Math.max(rect.left, host.left), top: Math.max(rect.top, host.top),
+                right: Math.min(rect.right, host.right), bottom: Math.min(rect.bottom, host.bottom),
+            },
+            // PDF pages are drawn at the size they are shown at
+            scale: layer ? 1 : rect.width / frame.offsetWidth,
+            build: () => layer ? buildCanvasCopy(doc) : doc.body.cloneNode(true),
+            draw: layer ? (copy, area) => drawCanvasCopy(layer, copy, area) : null,
+        })
+    }
+    hideLoupe() {
+        this.#loupe.hide()
     }
     // Preview a zoom by `ratio`, without laying the pages out again, as the
     // fingers move. `point` is the middle between them, or the mouse pointer,
