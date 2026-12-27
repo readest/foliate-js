@@ -59,6 +59,8 @@ export const getViewport = async (doc, viewport) => {
     return { width: 1000, height: 2000 }
 }
 
+const isWebKit = /AppleWebKit(?!.*Chrome)/.test(navigator.userAgent)
+
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value))
 
 export const captureScrollModeAnchor = (pages, scrollPos, fallbackIndex = -1) => {
@@ -414,6 +416,10 @@ export class FixedLayout extends HTMLElement {
     // A swipe goes no further than the pages in its reach.
     #swipeStops = false
     #swipeReach = [0, Infinity]
+    // Where the strip rested and the finger came down for this swipe, and the
+    // stop it may go to (see #setSwipeLimit).
+    #swipeFrom = null
+    #swipeLimit = null
     #touching = false
     // Whether the mouse is dragging the strip (see #dragByPicture)
     #dragging = false
@@ -862,6 +868,10 @@ export class FixedLayout extends HTMLElement {
         target.addEventListener('pointercancel', lift)
         // A scroll cancels the pointer with the finger still down, so a swipe
         // is followed by its touch. A tap isn't one: it may turn the page.
+        target.addEventListener('touchstart', e => {
+            this.#swipeFrom = this.#swipeStops || this.#scrolling || this.#turning ? null
+                : { pos: this.scrollTop, y: e.changedTouches[0]?.screenY }
+        }, { passive: true })
         target.addEventListener('touchmove', () => {
             if (!this.#touching) this.#setSwipeReach()
             this.#touching = true
@@ -870,7 +880,9 @@ export class FixedLayout extends HTMLElement {
         const release = e => {
             if (e.touches.length) return
             this.#touching = false
-            if (this.#swipeStops) this.#awaitScrollRest()
+            if (!this.#swipeStops) return
+            this.#setSwipeLimit(e.changedTouches[0])
+            this.#awaitScrollRest()
         }
         target.addEventListener('touchend', release)
         target.addEventListener('touchcancel', release)
@@ -1492,15 +1504,32 @@ export class FixedLayout extends HTMLElement {
     #setSwipeReach() {
         if (!this.#scrollMode || !this.#stopsAtPages) return
         const index = this.#getScrollIndex()
-        const start = this.#scrollLayout.starts[index]
-        const left = this.#getLengthLeft(index)
-        const parts = this.#getPartStops(index)
-        const stops = parts.length || left <= 1 ? parts : [start, start + left]
+        // A page with one stop has no more to come.
+        const all = this.#getStops(index)
+        const stops = all.length > 1 ? all : []
         this.#swipeReach = [
             stops.some(stop => stop < this.scrollTop - 5) ? index : 0,
             stops.some(stop => stop > this.scrollTop + 5) ? index : Infinity,
         ]
         for (const page of this.#scrollMounted) this.#markSwipeReach(page)
+    }
+    // A busy browser learns of the stops late. If the finger has lifted by then,
+    // the strip can be past the next one, and goes on to another. So keep the
+    // first stop past where the finger let go, for the strip to go back to.
+    // Not for a swipe that began while the strip was still moving. iOS has no
+    // touch events for one, only for the first swipe of several in a row, and
+    // doesn't go past a stop.
+    #setSwipeLimit(touch) {
+        this.#swipeLimit = null
+        if (!this.#swipeFrom || !touch || isWebKit) return
+        const travel = this.#swipeFrom.y - touch.screenY
+        const step = Math.sign(travel)
+        const lifted = this.#swipeFrom.pos + travel
+        const [first, last] = this.#swipeReach
+        const stops = this.#scrollPages.slice(first, last + 1).flatMap(({ index }) =>
+            this.#getStops(index).map((pos, nth) => ({ index, nth, pos, step })))
+        if (step < 0) stops.reverse()
+        this.#swipeLimit = stops.find(({ pos }) => (pos - lifted) * step > 1) ?? stops.at(-1)
     }
     // Fit Page in the vertical strip: every page fits the view whole and has it
     // to itself. Pages with no gap between them (Webtoon Mode) are one long
@@ -1514,6 +1543,14 @@ export class FixedLayout extends HTMLElement {
     // it on its own (`free-scroll`), as auto scroll does.
     get #stopsAtPages() {
         return this.#fitsScrollPages && !this.hasAttribute('free-scroll')
+    }
+    // Where a swipe stops on a page: at each part, or at both ends of a page
+    // zoomed taller than the view.
+    #getStops(index) {
+        const start = this.#scrollLayout.starts[index]
+        const left = this.#getLengthLeft(index)
+        const parts = this.#getPartStops(index)
+        return parts.length ? parts : left > 1 ? [start, start + left] : [start]
     }
     // Where Fit Page stops on a page shown in parts, one below the other
     // (`doc.pageParts`): at each part, unless one is zoomed taller than the view.
@@ -1620,9 +1657,17 @@ export class FixedLayout extends HTMLElement {
             this.#scrolling = false
             this.#setScrollIframeInteraction(true)
             if (!this.#touching && !this.#dragging) {
+                const limit = this.#swipeLimit
                 this.#setSwipeStops(false)
-                if (this.#stopsAtPages && !this.#pinch)
-                    this.#restOnScrollPage(this.#getScrollIndex(), this.#turnBehavior)
+                if (this.#stopsAtPages && !this.#pinch) {
+                    const pos = limit && this.#getStops(limit.index)[limit.nth]
+                    if (limit && (this.scrollTop - pos) * limit.step > 5)
+                        this.#scrollToPage(limit.index, this.#turnBehavior, pos)
+                    else this.#restOnScrollPage(this.#getScrollIndex(), this.#turnBehavior)
+                    // A swipe that still pushes on at the end of the strip
+                    // cancels this without a scroll event.
+                    if (this.#turning) this.#awaitScrollRest()
+                }
             }
             // Report location only after scroll settles to avoid
             // expensive React re-renders on every frame
@@ -1635,6 +1680,7 @@ export class FixedLayout extends HTMLElement {
         on &&= this.#scrollMode && this.#stopsAtPages
         if (on === this.#swipeStops) return
         this.#swipeStops = on
+        this.#swipeLimit = null
         this.style.scrollSnapType = on ? 'y mandatory' : ''
         if (on) this.#scrollPlacedAt = null
         if (!on && this.#scrollContainer) {
