@@ -2919,7 +2919,16 @@ export class Paginator extends HTMLElement {
                 if (before && this.#busy) {
                     view.relayout ??= this.#whenIdle().then(() => {
                         view.relayout = null
-                        if (this.#views.get(index) === view) view.expand()
+                        if (this.#views.get(index) !== view) return
+                        // Turned back onto its last page meanwhile: that is
+                        // another page once the view has its new length
+                        const end = this.#getViewOffset(index)
+                            + view.element.getBoundingClientRect()[this.sideProp]
+                        const atEnd = index === this.#primaryIndex && this.#renderedEnd > end - 1
+                        if (atEnd) this.#anchor = 1
+                        view.expand()
+                        // onExpand leaves the page alone while sections load
+                        if (atEnd && this.#filling) this.#scrollToAnchor(1)
                     })
                     return false
                 }
