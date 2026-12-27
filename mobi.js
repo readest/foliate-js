@@ -975,6 +975,7 @@ class KF8 {
     #lastLoadedHead = -1
     #lastLoadedTail = -1
     #rawQueue = Promise.resolve()
+    #textRecords = []
     #type = MIME.XHTML
     #inlineMap = new Map()
     constructor(mobi) {
@@ -1084,12 +1085,13 @@ class KF8 {
         const results = {}
         const start = this.mobi.headers.kf8.resourceStart
         const end = this.mobi.pdb.numRecords
-        for (let i = start; i < end; i++) {
-            try {
-                const magic = await this.mobi.loadMagic(i)
-                const match = keys.find(key => key === magic)
-                if (match) results[match] = i
-            } catch {}
+        // Read a few headers together, in file order so the last match still wins.
+        for (let i = start; i < end; i += 8) {
+            const length = Math.min(8, end - i)
+            const headers = await Promise.allSettled(Array.from({ length },
+                (_, j) => this.mobi.loadMagic(i + j)))
+            for (const [j, { value }] of headers.entries())
+                if (keys.includes(value)) results[value] = i + j
         }
         return results
     }
@@ -1135,10 +1137,37 @@ class KF8 {
         const regex = new RegExp(kindleResourceRegex, 'g')
         return replaceSeries(str, regex, this.loadResource.bind(this))
     }
-    // NOTE: there doesn't seem to be a way to access text randomly?
-    // how to know the decompressed size of the records without decompressing?
-    // 4096 is just the maximum size
-    //
+    #loadTextRecord(index) {
+        return this.#textRecords[index] ??= this.mobi.loadText(index).catch(e => {
+            delete this.#textRecords[index]
+            throw e
+        })
+    }
+    // `recordSize` is only the maximum decompressed size of a record. PalmDOC
+    // compressed books fill every record but the last, which shows in the
+    // length of the last one. HUFF/CDIC books (most files from the Amazon
+    // store) cut records a few bytes short.
+    async #hasFullRecords() {
+        if (this.#fullRawLength == null) return false
+        const { numTextRecords, recordSize } = this.mobi.headers.palmdoc
+        try {
+            const last = await this.#loadTextRecord(numTextRecords - 1)
+            return (numTextRecords - 1) * recordSize + last.length === this.#fullRawLength
+        } catch {
+            // an unreadable last record need not block an earlier chapter
+            return false
+        }
+    }
+    async #loadRawDirect(start, end) {
+        const { numTextRecords, recordSize } = this.mobi.headers.palmdoc
+        const first = Math.floor(start / recordSize)
+        const last = Math.min(Math.ceil(end / recordSize), numTextRecords)
+        const raw = new Uint8Array((last - first) * recordSize)
+        // one at a time: a remote file reads ahead, so the next is often there
+        for (let i = first; i < last; i++)
+            raw.set(await this.#loadTextRecord(i), (i - first) * recordSize)
+        return raw.slice(start - first * recordSize, end - first * recordSize)
+    }
     // `#loadRawLocked` appends records to `#rawHead` / `#rawTail` across an
     // `await`, so overlapping calls would interleave and land the records in
     // completion order instead of index order, shifting every byte offset
@@ -1148,7 +1177,8 @@ class KF8 {
     // overlap loads — it preloads the adjacent section while another one is
     // still loading. Serialize on a promise chain so the walk stays ordered;
     // whichever call runs second usually finds its window already buffered.
-    loadRaw(start, end) {
+    async loadRaw(start, end) {
+        if (await this.#hasFullRecords()) return this.#loadRawDirect(start, end)
         const result = this.#rawQueue.then(() => this.#loadRawLocked(start, end))
         this.#rawQueue = result.then(() => {}, () => {})
         return result
@@ -1162,8 +1192,8 @@ class KF8 {
         // load from the start
         if (distanceHead < 0 || distanceHead < distanceEnd) {
             while (this.#rawHead.length < end) {
-                const index = ++this.#lastLoadedHead
-                const data = await this.mobi.loadText(index)
+                const data = await this.mobi.loadText(this.#lastLoadedHead + 1)
+                this.#lastLoadedHead++
                 this.#rawHead = concatTypedArray(this.#rawHead, data)
             }
             return this.#rawHead.slice(start, end)
@@ -1171,8 +1201,9 @@ class KF8 {
         // load from the end
         while (this.#fullRawLength - this.#rawTail.length > start) {
             const index = this.mobi.headers.palmdoc.numTextRecords - 1
-                - (++this.#lastLoadedTail)
+                - (this.#lastLoadedTail + 1)
             const data = await this.mobi.loadText(index)
+            this.#lastLoadedTail++
             this.#rawTail = concatTypedArray(data, this.#rawTail)
         }
         const rawTailStart = this.#fullRawLength - this.#rawTail.length

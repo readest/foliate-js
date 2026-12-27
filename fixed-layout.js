@@ -1,4 +1,5 @@
 import 'construct-style-sheets-polyfill'
+import { Loupe } from './loupe.js'
 
 const parseViewport = str => str
     ?.split(/[,;\s]/) // NOTE: technically, only the comma is valid
@@ -57,6 +58,8 @@ export const getViewport = async (doc, viewport) => {
     console.warn(new Error('Missing viewport properties'))
     return { width: 1000, height: 2000 }
 }
+
+const isWebKit = /AppleWebKit(?!.*Chrome)/.test(navigator.userAgent)
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value))
 
@@ -271,6 +274,35 @@ export const computeSpreadInlineMargins = (portrait) => portrait
         right: { marginInlineStart: '', marginInlineEnd: 'auto' },
     }
 
+// A loupe over a PDF page copies only the part it shows, off the canvases on
+// screen: the page's whole bitmap can take tens of megabytes. The reader's
+// colors for a page go by this id.
+const buildCanvasCopy = doc => {
+    const layer = doc.createElement('div')
+    layer.id = 'canvas'
+    layer.style.position = 'absolute'
+    const canvas = doc.createElement('canvas')
+    canvas.style.cssText = 'display: block; width: 100%; height: 100%'
+    layer.append(canvas)
+    return layer
+}
+const drawCanvasCopy = (page, layer, { left, top, width, height, zoom }) => {
+    Object.assign(layer.style, {
+        left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px`,
+    })
+    const canvas = layer.firstChild
+    canvas.width = Math.ceil(width * zoom * devicePixelRatio)
+    canvas.height = Math.ceil(height * zoom * devicePixelRatio)
+    const context = canvas.getContext('2d')
+    context.scale(canvas.width / width, canvas.height / height)
+    // The sharper copy of what is on screen comes after the page, and covers it
+    for (const source of page.querySelectorAll('canvas')) {
+        const rect = source.getBoundingClientRect()
+        if (source.width && source.height) context.drawImage(source,
+            rect.left - left, rect.top - top, rect.width, rect.height)
+    }
+}
+
 // Align the SVG overlayer's coord system with the iframe's unscaled content.
 // When the iframe is visually scaled via CSS transform (non-PDF path),
 // getClientRects() inside the iframe returns positions in the iframe's native
@@ -389,11 +421,15 @@ export class FixedLayout extends HTMLElement {
     // A swipe goes no further than the pages in its reach.
     #swipeStops = false
     #swipeReach = [0, Infinity]
+    // Where the strip rested and the finger came down for this swipe, and the
+    // stop it may go to (see #setSwipeLimit).
+    #swipeFrom = null
+    #swipeLimit = null
     #touching = false
     // Whether the mouse is dragging the strip (see #dragByPicture)
     #dragging = false
     #turnStarted = false
-    #wheelGesture = { handled: 0, happened: 0, travel: 0, spent: false }
+    #wheelGesture = { handled: 0, happened: 0, travel: 0, spent: false, speeds: [], high: 0, low: 0 }
     // The live pinch: where it began and the box of the pages then, in view
     // coordinates. In scroll mode it also suppresses page load/eviction so the
     // placeholder layout (and thus scrollTop) can't drift mid-pinch, which would
@@ -837,6 +873,10 @@ export class FixedLayout extends HTMLElement {
         target.addEventListener('pointercancel', lift)
         // A scroll cancels the pointer with the finger still down, so a swipe
         // is followed by its touch. A tap isn't one: it may turn the page.
+        target.addEventListener('touchstart', e => {
+            this.#swipeFrom = this.#swipeStops || this.#scrolling || this.#turning ? null
+                : { pos: this.scrollTop, y: e.changedTouches[0]?.screenY }
+        }, { passive: true })
         target.addEventListener('touchmove', () => {
             if (!this.#touching) this.#setSwipeReach()
             this.#touching = true
@@ -845,7 +885,9 @@ export class FixedLayout extends HTMLElement {
         const release = e => {
             if (e.touches.length) return
             this.#touching = false
-            if (this.#swipeStops) this.#awaitScrollRest()
+            if (!this.#swipeStops) return
+            this.#setSwipeLimit(e.changedTouches[0])
+            this.#awaitScrollRest()
         }
         target.addEventListener('touchend', release)
         target.addEventListener('touchcancel', release)
@@ -1467,15 +1509,32 @@ export class FixedLayout extends HTMLElement {
     #setSwipeReach() {
         if (!this.#scrollMode || !this.#stopsAtPages) return
         const index = this.#getScrollIndex()
-        const start = this.#scrollLayout.starts[index]
-        const left = this.#getLengthLeft(index)
-        const parts = this.#getPartStops(index)
-        const stops = parts.length || left <= 1 ? parts : [start, start + left]
+        // A page with one stop has no more to come.
+        const all = this.#getStops(index)
+        const stops = all.length > 1 ? all : []
         this.#swipeReach = [
             stops.some(stop => stop < this.scrollTop - 5) ? index : 0,
             stops.some(stop => stop > this.scrollTop + 5) ? index : Infinity,
         ]
         for (const page of this.#scrollMounted) this.#markSwipeReach(page)
+    }
+    // A busy browser learns of the stops late. If the finger has lifted by then,
+    // the strip can be past the next one, and goes on to another. So keep the
+    // first stop past where the finger let go, for the strip to go back to.
+    // Not for a swipe that began while the strip was still moving. iOS has no
+    // touch events for one, only for the first swipe of several in a row, and
+    // doesn't go past a stop.
+    #setSwipeLimit(touch) {
+        this.#swipeLimit = null
+        if (!this.#swipeFrom || !touch || isWebKit) return
+        const travel = this.#swipeFrom.y - touch.screenY
+        const step = Math.sign(travel)
+        const lifted = this.#swipeFrom.pos + travel
+        const [first, last] = this.#swipeReach
+        const stops = this.#scrollPages.slice(first, last + 1).flatMap(({ index }) =>
+            this.#getStops(index).map((pos, nth) => ({ index, nth, pos, step })))
+        if (step < 0) stops.reverse()
+        this.#swipeLimit = stops.find(({ pos }) => (pos - lifted) * step > 1) ?? stops.at(-1)
     }
     // Fit Page in the vertical strip: every page fits the view whole and has it
     // to itself. Pages with no gap between them (Webtoon Mode) are one long
@@ -1489,6 +1548,14 @@ export class FixedLayout extends HTMLElement {
     // it on its own (`free-scroll`), as auto scroll does.
     get #stopsAtPages() {
         return this.#fitsScrollPages && !this.hasAttribute('free-scroll')
+    }
+    // Where a swipe stops on a page: at each part, or at both ends of a page
+    // zoomed taller than the view.
+    #getStops(index) {
+        const start = this.#scrollLayout.starts[index]
+        const left = this.#getLengthLeft(index)
+        const parts = this.#getPartStops(index)
+        return parts.length ? parts : left > 1 ? [start, start + left] : [start]
     }
     // Where Fit Page stops on a page shown in parts, one below the other
     // (`doc.pageParts`): at each part, unless one is zoomed taller than the view.
@@ -1595,9 +1662,17 @@ export class FixedLayout extends HTMLElement {
             this.#scrolling = false
             this.#setScrollIframeInteraction(true)
             if (!this.#touching && !this.#dragging) {
+                const limit = this.#swipeLimit
                 this.#setSwipeStops(false)
-                if (this.#stopsAtPages && !this.#pinch)
-                    this.#restOnScrollPage(this.#getScrollIndex(), this.#turnBehavior)
+                if (this.#stopsAtPages && !this.#pinch) {
+                    const pos = limit && this.#getStops(limit.index)[limit.nth]
+                    if (limit && (this.scrollTop - pos) * limit.step > 5)
+                        this.#scrollToPage(limit.index, this.#turnBehavior, pos)
+                    else this.#restOnScrollPage(this.#getScrollIndex(), this.#turnBehavior)
+                    // A swipe that still pushes on at the end of the strip
+                    // cancels this without a scroll event.
+                    if (this.#turning) this.#awaitScrollRest()
+                }
             }
             // Report location only after scroll settles to avoid
             // expensive React re-renders on every frame
@@ -1610,6 +1685,7 @@ export class FixedLayout extends HTMLElement {
         on &&= this.#scrollMode && this.#stopsAtPages
         if (on === this.#swipeStops) return
         this.#swipeStops = on
+        this.#swipeLimit = null
         this.style.scrollSnapType = on ? 'y mandatory' : ''
         if (on) this.#scrollPlacedAt = null
         if (!on && this.#scrollContainer) {
@@ -1662,9 +1738,20 @@ export class FixedLayout extends HTMLElement {
         const handled = performance.now()
         const happened = (e.view ?? window).performance.timeOrigin + e.timeStamp
         const last = this.#wheelGesture
-        if (Math.min(handled - last.handled, happened - last.happened) > 200)
-            this.#wheelGesture = { travel: 0, spent: false }
-        const gesture = Object.assign(this.#wheelGesture, { handled, happened })
+        const paused = Math.min(handled - last.handled, happened - last.happened) > 200
+        // Lines count as 40 px
+        const distance = e.deltaY * (e.deltaMode ? 40 : 1)
+        // A trackpad is swiped anew before the momentum of the last swipe, which
+        // only dies down, has ended: the wheel was slowing down and speeds up.
+        // The middle of five speeds, in px per ms, leaves out a stray one.
+        const speeds = [...paused ? [] : last.speeds,
+            Math.abs(distance) / clamp(happened - last.happened, 8, 200)].slice(-5)
+        const speed = speeds.length < 5 ? 0 : [...speeds].sort((a, b) => a - b)[2]
+        const swiped = last.spent && last.low < last.high * 0.6 && speed > last.low * 1.75 + 0.2
+        if (paused || swiped) this.#wheelGesture = { travel: 0, spent: false, high: 0, low: 0 }
+        const gesture = Object.assign(this.#wheelGesture, { handled, happened, speeds })
+        gesture.low = speed > gesture.high ? speed : Math.min(gesture.low, speed)
+        gesture.high = Math.max(gesture.high, speed)
         const step = Math.sign(e.deltaY)
         const { index, left } = this.#leftOfScrollPage(step)
         if (left > 1 && !this.#getPartStops(index).length) {
@@ -1673,8 +1760,8 @@ export class FixedLayout extends HTMLElement {
             return
         }
         e.preventDefault()
-        // Lines count as 40 px. Less than 30 px is a brush of the trackpad.
-        gesture.travel += e.deltaY * (e.deltaMode ? 40 : 1)
+        // Less than 30 px is a brush of the trackpad.
+        gesture.travel += distance
         if (gesture.spent || Math.abs(gesture.travel) < 30) return
         gesture.spent = true
         this.#turnScrollPage(step)
@@ -2888,6 +2975,37 @@ export class FixedLayout extends HTMLElement {
                     overlayer: index != null ? this.#overlayers.get(index) : undefined,
                 }
             })
+    }
+    #loupe = new Loupe()
+    // Show a magnifier over the page at a point in window coordinates
+    showLoupe(winX, winY, options) {
+        const page = this.getContents().find(({ doc }) => {
+            const rect = doc?.defaultView?.frameElement.getBoundingClientRect()
+            return rect && winX >= rect.left && winX <= rect.right
+                && winY >= rect.top && winY <= rect.bottom
+        })
+        if (!page) return this.hideLoupe()
+        const { doc, overlayer } = page
+        const frame = doc.defaultView.frameElement
+        const rect = frame.getBoundingClientRect()
+        const host = this.getBoundingClientRect()
+        const layer = doc.querySelector('#canvas')
+        this.#loupe.show(doc, winX, winY, {
+            ...options,
+            overlayer,
+            // A page zoomed in on goes past the screen
+            bounds: {
+                left: Math.max(rect.left, host.left), top: Math.max(rect.top, host.top),
+                right: Math.min(rect.right, host.right), bottom: Math.min(rect.bottom, host.bottom),
+            },
+            // PDF pages are drawn at the size they are shown at
+            scale: layer ? 1 : rect.width / frame.offsetWidth,
+            build: () => layer ? buildCanvasCopy(doc) : doc.body.cloneNode(true),
+            draw: layer ? (copy, area) => drawCanvasCopy(layer, copy, area) : null,
+        })
+    }
+    hideLoupe() {
+        this.#loupe.hide()
     }
     // Preview a zoom by `ratio`, without laying the pages out again, as the
     // fingers move. `point` is the middle between them, or the mouse pointer,
