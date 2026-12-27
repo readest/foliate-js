@@ -120,9 +120,9 @@ export class Loupe {
             const overlayerRect = overlayer.element.getBoundingClientRect()
             const pad = 3
             overlayer.setHole(
-                (loupeLeft + halfW + frameRect.left - overlayerRect.left) / scale,
-                (loupeTop + halfH + frameRect.top - overlayerRect.top) / scale,
-                (width + pad * 2) / scale, (height + pad * 2) / scale, (borderRadius + pad) / scale)
+                loupeLeft + halfW + frameRect.left - overlayerRect.left,
+                loupeTop + halfH + frameRect.top - overlayerRect.top,
+                width + pad * 2, height + pad * 2, borderRadius + pad)
         }
     }
     // Drop the copy instead of keeping it hidden for the next drag: it would
