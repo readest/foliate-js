@@ -2201,6 +2201,7 @@ export class Paginator extends HTMLElement {
     // page sends no touch events, and may rest on it with no scroll events.
     #scrolling = false
     #settleScroll
+    #scriptPosition // where script last set the scroll offset
     #webkit
     #turnNeedsLayout = false
     #singleSectionTurnPending = false
@@ -2578,12 +2579,24 @@ export class Paginator extends HTMLElement {
             debouncedScroll()
         })
 
+        // Capture, and added before the host's: a host that takes over a touch
+        // stops its end from reaching #onTouchEnd.
+        const onFingerUp = () => {
+            if (!this.#fingerScrolls) return
+            if (this.#touchState) this.#touchState.active = false
+            // A finger that lifts from a page at rest makes no scroll event
+            this.#settleScroll()
+        }
         const opts = { passive: false }
+        this.addEventListener('touchend', onFingerUp, true)
+        this.addEventListener('touchcancel', onFingerUp, true)
         this.addEventListener('touchstart', this.#onTouchStart.bind(this), opts)
         this.addEventListener('touchmove', this.#onTouchMove.bind(this), opts)
         this.addEventListener('touchend', this.#onTouchEnd.bind(this))
         this.addEventListener('touchcancel', this.#onTouchCancel.bind(this))
         this.addEventListener('load', ({ detail: { doc } }) => {
+            doc.addEventListener('touchend', onFingerUp, true)
+            doc.addEventListener('touchcancel', onFingerUp, true)
             doc.addEventListener('touchstart', this.#onTouchStart.bind(this), opts)
             doc.addEventListener('touchmove', this.#onTouchMove.bind(this), opts)
             doc.addEventListener('touchend', this.#onTouchEnd.bind(this))
@@ -3569,7 +3582,12 @@ export class Paginator extends HTMLElement {
         this.#container.style.setProperty('--_last-page-padding', `${Math.max(0, padding)}px`)
     }
     set containerPosition(newVal) {
+        // Still where script last put it: script scrolls the page, no finger or
+        // glide does. Auto Scroll does so without the pause that tells it rests.
+        if (this.#fingerScrolls && !this.#touchState?.active
+            && this.containerPosition === this.#scriptPosition) this.#fingerScrolls = false
         this.#container[this.scrollProp] = newVal
+        this.#scriptPosition = this.containerPosition
         this.#syncOuter()
     }
     // A layer for what belongs beside the pages, as ink drawn in the outer
@@ -4466,8 +4484,6 @@ export class Paginator extends HTMLElement {
         this.#bgAnimContext = null
         const state = this.#touchState
         if (state) state.active = false
-        // A finger that lifts from a page at rest makes no scroll event
-        if (this.#fingerScrolls) this.#settleScroll()
         if (state?.blocked) {
             this.#touchScrolled = false
             // A second finger may have joined a touch that took over a turn.
@@ -4605,7 +4621,6 @@ export class Paginator extends HTMLElement {
             if (state.pull) this.#settleSectionPull(state.pull, false)
             state.pull = null
         }
-        if (this.#fingerScrolls) this.#settleScroll()
         if (state?.blocked) {
             this.#touchScrolled = false
             // A second finger may have joined a touch that took over a turn.
