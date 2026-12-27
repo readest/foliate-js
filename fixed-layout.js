@@ -639,9 +639,10 @@ export class FixedLayout extends HTMLElement {
     }
     attributeChangedCallback(name, oldValue, value) {
         // A resize can move the scale factor off its attribute (#holdScale),
-        // so a scale factor is compared with the one in use.
+        // so a scale factor is compared with the one in use. Setting `spread`
+        // again pairs the pages again after a section's `pageSpread` changed.
         if (name === 'scale-factor' ? parseFloat(value) / 100 === this.#scaleFactor
-            : oldValue === value) return
+            : name !== 'spread' && oldValue === value) return
         if (this.#pageTurn && !this.#pageTurn.committing) this.cancelPageTurn()
         switch (name) {
             case 'zoom':
