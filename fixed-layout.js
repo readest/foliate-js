@@ -829,8 +829,6 @@ export class FixedLayout extends HTMLElement {
                 this.#fingers.clear()
                 this.#manyFingers = false
                 this.#fingersRest = { x: 0, y: 0 }
-                this.#swipeFrom = this.#swipeStops || this.#scrolling || this.#turning ? null
-                    : { pos: this.scrollTop, y: e.screenY }
             }
             this.#fingers.set(e.pointerId, e)
             if (this.#fingers.size > 1) this.#manyFingers = true
@@ -868,6 +866,10 @@ export class FixedLayout extends HTMLElement {
         target.addEventListener('pointercancel', lift)
         // A scroll cancels the pointer with the finger still down, so a swipe
         // is followed by its touch. A tap isn't one: it may turn the page.
+        target.addEventListener('touchstart', e => {
+            this.#swipeFrom = this.#swipeStops || this.#scrolling || this.#turning ? null
+                : { pos: this.scrollTop, y: e.changedTouches[0]?.screenY }
+        }, { passive: true })
         target.addEventListener('touchmove', () => {
             if (!this.#touching) this.#setSwipeReach()
             this.#touching = true
