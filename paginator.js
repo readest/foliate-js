@@ -2304,6 +2304,17 @@ export class Paginator extends HTMLElement {
     #scrollBounds
     #touchState
     #touchScrolled
+    // Scrolled, in WebKit: a finger is down, or the page it scrolled hasn't
+    // come to rest. iOS scrolls to where the finger is, so an offset set from
+    // script lasts one frame, and one set while the page glides after a flick
+    // stops it. No section before the text in view may come or go meanwhile:
+    // each one that did moved the text by its size.
+    #fingerScrolls = false
+    // Until `scrollend`, where there is one. A finger that catches a gliding
+    // page sends no touch events, and may rest on it with no scroll events.
+    #scrolling = false
+    #settleScroll
+    #webkit
     #turnNeedsLayout = false
     #singleSectionTurnPending = false
     #lastVisibleRange
@@ -2553,8 +2564,8 @@ export class Paginator extends HTMLElement {
         // Off in WebKit, rather than only not trusted, so the strip isn't
         // corrected twice once WebKit does anchor it (#foldsStripChange).
         // Chromium names AppleWebKit too, and then Chrome.
-        if (/AppleWebKit(?!.*Chrome)/.test(navigator.userAgent))
-            this.#container.style.overflowAnchor = 'none'
+        this.#webkit = /AppleWebKit(?!.*Chrome)/.test(navigator.userAgent)
+        if (this.#webkit) this.#container.style.overflowAnchor = 'none'
         this.#header = this.#root.getElementById('header')
         this.#footer = this.#root.getElementById('footer')
         this.#outer = this.#root.getElementById('outer')
@@ -2581,10 +2592,18 @@ export class Paginator extends HTMLElement {
         const debouncedScroll = debounce(() => {
             if (this.#pagePreview) return
             scrollBurstStart = null
+            const rested = this.#fingerScrolls && !this.#touchState?.active && !this.#scrolling
+            if (rested) this.#fingerScrolls = false
             if (this.scrolled && !this.#isAnimating) {
                 scrolledScrollRelocate()
                 // Backward preloading is handled eagerly in the (non-debounced)
-                // scroll listener below, mirroring the forward buffer.
+                // scroll listener below, mirroring the forward buffer, except
+                // for what a finger held back.
+                if (rested) {
+                    this.#trimDistantViews()
+                    Promise.resolve(this.#filling ? this.#fillPromise : null)
+                        .then(() => this.#preloadBehind())
+                }
             } else if (!this.scrolled && !this.#stabilizing) {
                 // As in scrolled mode, a scroll that settles while a navigation
                 // renders its target is not the reader's position: detecting the
@@ -2609,7 +2628,13 @@ export class Paginator extends HTMLElement {
                 this.#afterScroll('container-scroll', place)
             }
         }, 250)
+        this.#settleScroll = debouncedScroll
+        this.#container.addEventListener('scrollend', () => {
+            this.#scrolling = false
+            if (this.#fingerScrolls) this.#settleScroll()
+        })
         this.#container.addEventListener('scroll', () => {
+            this.#scrolling = 'onscrollend' in window
             // The browser can scroll the container too (focus, a find).
             this.#syncOuter()
             if (this.#pagePreview) return
@@ -2647,33 +2672,7 @@ export class Paginator extends HTMLElement {
                     }
                 }
             }
-            // Preload backward when fewer than minPages behind, mirroring the
-            // forward buffer so scrolling up never dead-ends at the top with the
-            // previous section unloaded (readest/readest#4112). The
-            // #loadAdjacentSection scroll compensation keeps the viewport
-            // anchored as the section is inserted above.
-            if (this.scrolled && !this.noPreload && !this.noContinuousScroll
-                && !this.#filling && !this.#stabilizing) {
-                const minPages = 5
-                const pagesBehind = this.size > 0
-                    ? Math.floor(this.#renderedStart / this.size)
-                    : 0
-                if (pagesBehind < minPages) {
-                    const sorted = this.#sortedViews
-                    const firstIndex = sorted[0]?.[0]
-                    if (firstIndex != null) {
-                        const prevIdx = this.#adjacentIndex(-1, firstIndex)
-                        if (prevIdx != null && !this.#views.has(prevIdx) && this.#isSameDirection(prevIdx)) {
-                            this.#filling = true
-                            this.#fillPromise = this.#loadAdjacentSection(prevIdx, { preload: true })
-                                .finally(() => {
-                                    this.#filling = false
-                                    this.dispatchEvent(new Event('stabilized'))
-                                })
-                        }
-                    }
-                }
-            }
+            this.#preloadBehind()
             // A scroll that never pauses — the Auto Scroll reading mode, a
             // held scroll key — resets the trailing debounce forever, so the
             // scrolled-mode relocate (and with it reading progress) would only
@@ -4036,6 +4035,7 @@ export class Paginator extends HTMLElement {
     }
     #onTouchStart(e) {
         this.#waitingSwipe = null
+        if (this.scrolled && this.#webkit) this.#fingerScrolls = true
         const previousState = this.#touchState
         const replacementTouch = Boolean(previousState?.active)
         if (replacementTouch) this.#rejectLayeredGesture(previousState)
@@ -4573,6 +4573,8 @@ export class Paginator extends HTMLElement {
         this.#bgAnimContext = null
         const state = this.#touchState
         if (state) state.active = false
+        // A finger that lifts from a page at rest makes no scroll event
+        if (this.#fingerScrolls) this.#settleScroll()
         if (state?.blocked) {
             this.#touchScrolled = false
             // A second finger may have joined a touch that took over a turn.
@@ -4710,6 +4712,7 @@ export class Paginator extends HTMLElement {
             if (state.pull) this.#settleSectionPull(state.pull, false)
             state.pull = null
         }
+        if (this.#fingerScrolls) this.#settleScroll()
         if (state?.blocked) {
             this.#touchScrolled = false
             // A second finger may have joined a touch that took over a turn.
@@ -5285,6 +5288,35 @@ export class Paginator extends HTMLElement {
             offset += viewSize
         }
     }
+    // Preload backward when fewer than minPages behind, mirroring the
+    // forward buffer so scrolling up never dead-ends at the top with the
+    // previous section unloaded (readest/readest#4112). The
+    // #loadAdjacentSection scroll compensation keeps the viewport
+    // anchored as the section is inserted above.
+    #preloadBehind() {
+        if (this.scrolled && !this.noPreload && !this.noContinuousScroll
+            && !this.#filling && !this.#stabilizing && !this.#fingerScrolls) {
+            const minPages = 5
+            const pagesBehind = this.size > 0
+                ? Math.floor(this.#renderedStart / this.size)
+                : 0
+            if (pagesBehind < minPages) {
+                const sorted = this.#sortedViews
+                const firstIndex = sorted[0]?.[0]
+                if (firstIndex != null) {
+                    const prevIdx = this.#adjacentIndex(-1, firstIndex)
+                    if (prevIdx != null && !this.#views.has(prevIdx) && this.#isSameDirection(prevIdx)) {
+                        this.#filling = true
+                        this.#fillPromise = this.#loadAdjacentSection(prevIdx, { preload: true })
+                            .finally(() => {
+                                this.#filling = false
+                                this.dispatchEvent(new Event('stabilized'))
+                            })
+                    }
+                }
+            }
+        }
+    }
     // Pre-load adjacent sections from the current primary so the
     // next/prev sections are ready when the user paginates.
     // Does NOT re-scroll to avoid fighting with the user's current
@@ -5788,6 +5820,12 @@ export class Paginator extends HTMLElement {
             // previous section (readest/readest#4112). Capture the scroll position
             // before the insertion so it can be restored once the view renders.
             const isPrepend = this.scrolled && firstIndex != null && index < firstIndex
+            // A finger went down since: it loads again once the page rests
+            const held = () => preload && isPrepend && this.#fingerScrolls
+            if (held()) {
+                section.unload?.()
+                return
+            }
             startBefore = isPrepend ? this.#renderedStart : 0
             // It ends on the side of a spread the text after it starts on,
             // which a spine spread property already keeps
@@ -5861,12 +5899,12 @@ export class Paginator extends HTMLElement {
                     // Near the viewport this is required content, not spare
                     // buffer. Holding it back exposes an unrendered placeholder
                     // and can make boundary navigation skip the section.
-                    if (this.#getViewOffset(index) <= this.#renderedEnd + this.size) return
+                    if (!held() && this.#getViewOffset(index) <= this.#renderedEnd + this.size) return
                     // A hidden page runs no frames, and has no touch or
                     // animation to wait out.
                     if (document.hidden) return
                     await new Promise(resolve => requestAnimationFrame(resolve))
-                    idleFrames = this.#touchState?.active || this.#isAnimating ? 0 : idleFrames + 1
+                    idleFrames = this.#touchState?.active || this.#isAnimating || held() ? 0 : idleFrames + 1
                 }
             })
             if (this.#views.get(index) !== view) return
@@ -5994,6 +6032,7 @@ export class Paginator extends HTMLElement {
         // started: shifting it under them would land on another page. A
         // later turn releases them instead.
         if (!this.scrolled && (this.#isAnimating || this.#touchScrolled)) return
+        if (this.#fingerScrolls) return
         const edge = () => primary.element.getBoundingClientRect()[this.sideProp === 'width' ? 'x' : 'y']
         const viewportStart = this.#renderedStart
         const behind = []
