@@ -539,6 +539,9 @@ export class View extends HTMLElement {
         // seldom resizes a paginated page, which is what redraws otherwise.
         // `toggle` does not bubble.
         doc.addEventListener('toggle', () => overlayer.redraw(), { capture: true, signal })
+        // So does a font that arrives after the page is shown: it can move a line
+        // break and leave the page its size (readest/readest#9765).
+        doc.fonts?.addEventListener('loadingdone', () => overlayer.redraw(), { signal })
         // A box that scrolls in the page, like the frame of a wide table, takes
         // its text out from under the marks. `scroll` does not bubble.
         doc.addEventListener('scroll', ({ target }) => {
