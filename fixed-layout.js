@@ -59,6 +59,8 @@ export const getViewport = async (doc, viewport) => {
     return { width: 1000, height: 2000 }
 }
 
+const isWebKit = /AppleWebKit(?!.*Chrome)/.test(navigator.userAgent)
+
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value))
 
 export const captureScrollModeAnchor = (pages, scrollPos, fallbackIndex = -1) => {
@@ -1514,10 +1516,12 @@ export class FixedLayout extends HTMLElement {
     // A busy browser learns of the stops late. If the finger has lifted by then,
     // the strip can be past the next one, and goes on to another. So keep the
     // first stop past where the finger let go, for the strip to go back to.
-    // Not for a swipe that began while the strip was still moving.
+    // Not for a swipe that began while the strip was still moving. iOS has no
+    // touch events for one, only for the first swipe of several in a row, and
+    // doesn't go past a stop.
     #setSwipeLimit(touch) {
         this.#swipeLimit = null
-        if (!this.#swipeFrom || !touch) return
+        if (!this.#swipeFrom || !touch || isWebKit) return
         const travel = this.#swipeFrom.y - touch.screenY
         const step = Math.sign(travel)
         const lifted = this.#swipeFrom.pos + travel
