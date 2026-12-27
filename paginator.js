@@ -2770,6 +2770,14 @@ export class Paginator extends HTMLElement {
         this.#transformTarget = book.transformTarget
         this.#transformTarget?.addEventListener('data', this.#transformCSS)
     }
+    // The open book got more sections after its last one: the views on show
+    // stay, and the next section loads behind them, ready for a swipe or scroll
+    extend(book) {
+        this.open(book)
+        // A load still running may be past looking for more sections
+        this.#fillPromise = Promise.resolve(this.#filling ? this.#fillPromise : null)
+            .then(() => this.#preloadNext())
+    }
     #transformTarget
     #transformCSS = ({ detail }) => {
         if (detail.type !== 'text/css') return
