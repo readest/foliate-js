@@ -2296,6 +2296,7 @@ export class Paginator extends HTMLElement {
     #turnAt = 0 // when the latest turn started
     #turnShown = false // the page the latest turn scrolled to is on screen
     #pagePreview = null
+    #previewShift = 0
     #cancelPagePreview = null
     #styles
     #styleMap = new WeakMap()
@@ -6392,6 +6393,10 @@ export class Paginator extends HTMLElement {
         }
         return null
     }
+    // How far a page preview has scrolled the views from the page in view
+    get previewShift() {
+        return this.#previewShift
+    }
     async previewPage(forward, capture, signal) {
         if (signal?.aborted || this.#pagePreview || this.#locked || this.#stabilizing || this.#touchScrolled) return null
         const delta = forward ? 1 : -1
@@ -6411,6 +6416,7 @@ export class Paginator extends HTMLElement {
             if (restored) return
             restored = true
             this.containerPosition = position
+            this.#previewShift = 0
             this.#replaceBackground()
             this.dispatchEvent(new CustomEvent('preview', { detail: null }))
         }
@@ -6421,6 +6427,7 @@ export class Paginator extends HTMLElement {
         try {
             const page = this.#renderedPage + delta
             this.containerPosition = this.size * (this.#rtl ? -page : page)
+            this.#previewShift = this.containerPosition - position
             this.#replaceBackground()
             // Lets the host's page chrome show this page until restore
             this.dispatchEvent(new CustomEvent('preview', { detail: this.#previewLocation() }))
