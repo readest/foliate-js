@@ -2182,6 +2182,7 @@ export class Paginator extends HTMLElement {
     #turnAt = 0 // when the latest turn started
     #turnShown = false // the page the latest turn scrolled to is on screen
     #pagePreview = null
+    #previewShift = 0
     #cancelPagePreview = null
     #styles
     #styleMap = new WeakMap()
@@ -2254,6 +2255,7 @@ export class Paginator extends HTMLElement {
     // forcing a fresh style+layout read every frame; null when not animating.
     #bgAnimContext = null
     #filling = false // true while #fillVisibleArea is running
+    #loadedNearby = false // a section loaded since shows near the page in view
     #fillPromise = null // tracks in-progress #fillVisibleArea for awaiting
     #loadingSections = [] // the sections #loadAdjacentSection is loading
     #turnsWaiting = 0 // page turns waiting for #fillPromise
@@ -2525,10 +2527,7 @@ export class Paginator extends HTMLElement {
                         if (nextIdx != null && !this.#views.has(nextIdx) && this.#isSameDirection(nextIdx)) {
                             this.#filling = true
                             this.#fillPromise = this.#loadAdjacentSection(nextIdx, { preload: true })
-                                .finally(() => {
-                                    this.#filling = false
-                                    this.dispatchEvent(new Event('stabilized'))
-                                })
+                                .finally(() => this.#endFill())
                         }
                     }
                 }
@@ -2552,10 +2551,7 @@ export class Paginator extends HTMLElement {
                         if (prevIdx != null && !this.#views.has(prevIdx) && this.#isSameDirection(prevIdx)) {
                             this.#filling = true
                             this.#fillPromise = this.#loadAdjacentSection(prevIdx, { preload: true })
-                                .finally(() => {
-                                    this.#filling = false
-                                    this.dispatchEvent(new Event('stabilized'))
-                                })
+                                .finally(() => this.#endFill())
                         }
                     }
                 }
@@ -5171,6 +5167,13 @@ export class Paginator extends HTMLElement {
             offset += viewSize
         }
     }
+    // `samePages`: no section loaded shows within two pages of the one in view,
+    // so the pictures a host keeps of those pages still match them (readest#9719)
+    #endFill() {
+        const samePages = !this.#loadedNearby
+        this.#filling = this.#loadedNearby = false
+        this.dispatchEvent(new CustomEvent('stabilized', { detail: { samePages } }))
+    }
     // Pre-load adjacent sections from the current primary so the
     // next/prev sections are ready when the user paginates.
     // Does NOT re-scroll to avoid fighting with the user's current
@@ -5206,8 +5209,7 @@ export class Paginator extends HTMLElement {
             // re-scrolling to a stale anchor position.
             await new Promise(r => requestAnimationFrame(r))
         } finally {
-            this.#filling = false
-            this.dispatchEvent(new Event('stabilized'))
+            this.#endFill()
         }
         // The turn into another section that started this preload couldn't
         // start the load of the one before (#afterScroll skips it while
@@ -5244,8 +5246,7 @@ export class Paginator extends HTMLElement {
         this.#filling = true
         const promise = this.#preloadPrev(count).finally(() => {
             if (this.#prevPreload?.promise === promise) this.#prevPreload = null
-            this.#filling = false
-            this.dispatchEvent(new Event('stabilized'))
+            this.#endFill()
         })
         this.#prevPreload = { count, promise }
         this.#fillPromise = promise
@@ -5777,6 +5778,10 @@ export class Paginator extends HTMLElement {
             // suppression at scrollTop 0 and is a no-op when anchoring already
             // handled the shift (correction ≈ 0).
             compensatePrepend()
+            const start = this.#getViewOffset(index)
+            const end = start + view.element.getBoundingClientRect()[this.sideProp]
+            if (start < this.#renderedEnd + this.size * 2 - 1
+                && end > this.#renderedStart - this.size * 2 + 1) this.#loadedNearby = true
             this.dispatchEvent(new CustomEvent('create-overlayer', {
                 detail: {
                     doc: view.document, index: this.#spineOf(index),
@@ -5792,6 +5797,7 @@ export class Paginator extends HTMLElement {
                 else if (index === this.#primaryIndex) this.#scrollToAnchor(this.#anchor, reason)
             }
         } catch (e) {
+            this.#loadedNearby = true
             if (keepPage) this.#failedPrev.set(index, count)
             console.warn(e)
             console.warn(new Error(`Failed to load adjacent section ${index}`))
@@ -5847,7 +5853,7 @@ export class Paginator extends HTMLElement {
                 this.#scrollToAnchor(this.#anchor)
             }
         } finally {
-            this.#filling = false
+            this.#filling = this.#loadedNearby = false
             // Emit stabilized so post-layout processing (e.g. warichu)
             // runs for newly loaded adjacent sections.
             this.dispatchEvent(new Event('stabilized'))
@@ -6273,6 +6279,10 @@ export class Paginator extends HTMLElement {
         }
         return null
     }
+    // How far a page preview has scrolled the views from the page in view
+    get previewShift() {
+        return this.#previewShift
+    }
     async previewPage(forward, capture, signal) {
         if (signal?.aborted || this.#pagePreview || this.#locked || this.#stabilizing || this.#touchScrolled) return null
         const delta = forward ? 1 : -1
@@ -6292,6 +6302,7 @@ export class Paginator extends HTMLElement {
             if (restored) return
             restored = true
             this.containerPosition = position
+            this.#previewShift = 0
             this.#replaceBackground()
             this.dispatchEvent(new CustomEvent('preview', { detail: null }))
         }
@@ -6302,6 +6313,7 @@ export class Paginator extends HTMLElement {
         try {
             const page = this.#renderedPage + delta
             this.containerPosition = this.size * (this.#rtl ? -page : page)
+            this.#previewShift = this.containerPosition - position
             this.#replaceBackground()
             // Lets the host's page chrome show this page until restore
             this.dispatchEvent(new CustomEvent('preview', { detail: this.#previewLocation() }))
