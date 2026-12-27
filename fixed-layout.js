@@ -1,4 +1,5 @@
 import 'construct-style-sheets-polyfill'
+import { Loupe } from './loupe.js'
 
 const parseViewport = str => str
     ?.split(/[,;\s]/) // NOTE: technically, only the comma is valid
@@ -270,6 +271,35 @@ export const computeSpreadInlineMargins = (portrait) => portrait
         left: { marginInlineStart: 'auto', marginInlineEnd: '' },
         right: { marginInlineStart: '', marginInlineEnd: 'auto' },
     }
+
+// A loupe over a PDF page copies only the part it shows, off the canvases on
+// screen: the page's whole bitmap can take tens of megabytes. The reader's
+// colors for a page go by this id.
+const buildCanvasCopy = doc => {
+    const layer = doc.createElement('div')
+    layer.id = 'canvas'
+    layer.style.position = 'absolute'
+    const canvas = doc.createElement('canvas')
+    canvas.style.cssText = 'display: block; width: 100%; height: 100%'
+    layer.append(canvas)
+    return layer
+}
+const drawCanvasCopy = (page, layer, { left, top, width, height, zoom }) => {
+    Object.assign(layer.style, {
+        left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px`,
+    })
+    const canvas = layer.firstChild
+    canvas.width = Math.ceil(width * zoom * devicePixelRatio)
+    canvas.height = Math.ceil(height * zoom * devicePixelRatio)
+    const context = canvas.getContext('2d')
+    context.scale(canvas.width / width, canvas.height / height)
+    // The sharper copy of what is on screen comes after the page, and covers it
+    for (const source of page.querySelectorAll('canvas')) {
+        const rect = source.getBoundingClientRect()
+        if (source.width && source.height) context.drawImage(source,
+            rect.left - left, rect.top - top, rect.width, rect.height)
+    }
+}
 
 // Align the SVG overlayer's coord system with the iframe's unscaled content.
 // When the iframe is visually scaled via CSS transform (non-PDF path),
@@ -2839,6 +2869,37 @@ export class FixedLayout extends HTMLElement {
                     overlayer: index != null ? this.#overlayers.get(index) : undefined,
                 }
             })
+    }
+    #loupe = new Loupe()
+    // Show a magnifier over the page at a point in window coordinates
+    showLoupe(winX, winY, options) {
+        const page = this.getContents().find(({ doc }) => {
+            const rect = doc?.defaultView?.frameElement.getBoundingClientRect()
+            return rect && winX >= rect.left && winX <= rect.right
+                && winY >= rect.top && winY <= rect.bottom
+        })
+        if (!page) return this.hideLoupe()
+        const { doc, overlayer } = page
+        const frame = doc.defaultView.frameElement
+        const rect = frame.getBoundingClientRect()
+        const host = this.getBoundingClientRect()
+        const layer = doc.querySelector('#canvas')
+        this.#loupe.show(doc, winX, winY, {
+            ...options,
+            overlayer,
+            // A page zoomed in on goes past the screen
+            bounds: {
+                left: Math.max(rect.left, host.left), top: Math.max(rect.top, host.top),
+                right: Math.min(rect.right, host.right), bottom: Math.min(rect.bottom, host.bottom),
+            },
+            // PDF pages are drawn at the size they are shown at
+            scale: layer ? 1 : rect.width / frame.offsetWidth,
+            build: () => layer ? buildCanvasCopy(doc) : doc.body.cloneNode(true),
+            draw: layer ? (copy, area) => drawCanvasCopy(layer, copy, area) : null,
+        })
+    }
+    hideLoupe() {
+        this.#loupe.hide()
     }
     // Preview a zoom by `ratio`, without laying the pages out again, as the
     // fingers move. `point` is the middle between them, or the mouse pointer,
