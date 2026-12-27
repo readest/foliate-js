@@ -2479,6 +2479,14 @@ export class Paginator extends HTMLElement {
         let scrollBurstStart = null
         const debouncedScroll = debounce(() => {
             if (this.#pagePreview) return
+            // Under a finger or a turn the page is between two places, and
+            // neither is the reader's yet. Taking the section it moves into for
+            // the primary one here has a restyle lay that out and move the page
+            // mid-swipe (readest#9394): look once the page is at rest.
+            if (!this.scrolled && this.#busy) {
+                debouncedScroll()
+                return
+            }
             scrollBurstStart = null
             const rested = this.#fingerScrolls && !this.#touchState?.active && !this.#scrolling
             if (rested) this.#fingerScrolls = false
@@ -2903,11 +2911,12 @@ export class Paginator extends HTMLElement {
             beforeExpand: () => {
                 offsetBeforeExpand = index < this.#primaryIndex && this.#foldsStripChange()
                     ? this.containerPosition : null
-                place = keepPage && !this.scrolled && !this.#relayingOut
-                    && index < this.#primaryIndex ? this.#pagePlace() : null
+                const before = !this.scrolled && !this.#relayingOut
+                    && index < this.#primaryIndex
+                place = keepPage && before ? this.#pagePlace() : null
                 // A turn or a finger moving the page can't have it shift under
                 // them: lay the view out once they are done
-                if (place && this.#busy) {
+                if (before && this.#busy) {
                     view.relayout ??= this.#whenIdle().then(() => {
                         view.relayout = null
                         if (this.#views.get(index) === view) view.expand()
@@ -3015,12 +3024,13 @@ export class Paginator extends HTMLElement {
         // What a finger on the page measured as it went down
         this.#bgAnimContext = null
     }
-    // A turn animates, a finger is down or a page preview shows: the page
-    // must not move under them. A key turn moves it under a resting finger
-    // anyway, so that finger doesn't hold back the layout the turn waits for.
+    // A turn animates, a finger is down, a drag it let go of has yet to settle
+    // or a page preview shows: the page must not move under them. A key turn
+    // moves it under a resting finger anyway, so that finger doesn't hold back
+    // the layout the turn waits for.
     get #busy() {
         return this.#isAnimating || this.#touchState?.active && !this.#turnNeedsLayout
-            || this.#touchScrolled || !!this.#pagePreview
+            || this.#touchScrolled || !!this.#touchState?.releasing || !!this.#pagePreview
     }
     async #whenIdle() {
         while (this.#busy) await yieldToFrame()
@@ -4580,7 +4590,10 @@ export class Paginator extends HTMLElement {
         // at this point I'm basically throwing `requestAnimationFrame` at
         // anything that doesn't work
         const snapState = state
+        // Until the snap, the page is still where the drag left it
+        if (snapState) snapState.releasing = true
         requestAnimationFrame(() => {
+            if (snapState) snapState.releasing = false
             if (globalThis.visualViewport.scale === 1 && snapState
                 && this.#touchState === snapState) {
                 const { vx, vy, dx, dy, dt } = snapState
@@ -6502,6 +6515,9 @@ export class Paginator extends HTMLElement {
         this.#vtProgrammatic = null
         this.#interruptScrollAnim('abort')
         this.#interruptedSnapTarget = null
+        // No touchend comes from a section that is gone
+        this.#touchState = null
+        this.#touchScrolled = false
         this.#slideTurnId++
         if (transition || this.#vtNamedHost) {
             transition?.ready?.catch(() => {})
