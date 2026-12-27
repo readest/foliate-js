@@ -227,6 +227,7 @@ export class View extends HTMLElement {
     #tocProgress
     #pageProgress
     #cfiProgress
+    #relocated // what the renderer last reported
     #searchResults = new Map()
     #overlayerListeners = new WeakMap()
     #hoveredDoc = null
@@ -255,18 +256,7 @@ export class View extends HTMLElement {
         this.book = book
         this.language = languageInfo(book.metadata?.language)
 
-        if (book.splitTOCHref && book.getTOCFragment) {
-            const ids = book.sections.map(s => s.id)
-            this.#sectionProgress = new SectionProgress(book.sections, 1500, 1600)
-            const splitHref = book.splitTOCHref.bind(book)
-            const getFragment = book.getTOCFragment.bind(book)
-            this.#tocProgress = new TOCProgress()
-            await this.#tocProgress.init({
-                toc: book.toc ?? [], ids, splitHref, getFragment })
-            this.#pageProgress = new TOCProgress()
-            await this.#pageProgress.init({
-                toc: book.pageList ?? [], ids, splitHref, getFragment })
-        }
+        await this.#initProgress()
         this.#cfiProgress = new PageProgress(book, this.resolveNavigation.bind(this))
 
         this.isFixedLayout = this.book.rendition?.layout === 'pre-paginated'
@@ -317,9 +307,33 @@ export class View extends HTMLElement {
             })
         }
     }
+    async #initProgress() {
+        const { book } = this
+        if (!book.splitTOCHref || !book.getTOCFragment) return
+        const ids = book.sections.map(s => s.id)
+        const splitHref = book.splitTOCHref.bind(book)
+        const getFragment = book.getTOCFragment.bind(book)
+        const tocProgress = new TOCProgress()
+        await tocProgress.init({
+            toc: book.toc ?? [], ids, splitHref, getFragment })
+        const pageProgress = new TOCProgress()
+        await pageProgress.init({
+            toc: book.pageList ?? [], ids, splitHref, getFragment })
+        this.#sectionProgress = new SectionProgress(book.sections, 1500, 1600)
+        this.#tocProgress = tocProgress
+        this.#pageProgress = pageProgress
+    }
+    // The open book got more sections after its last one, as a feed gets new
+    // articles. The page on show stays; only its place in the book is new.
+    async extend() {
+        this.renderer.extend(this.book)
+        await this.#initProgress()
+        if (this.#relocated) this.#onRelocate({ ...this.#relocated, reason: 'anchor' })
+    }
     close() {
         this.renderer?.destroy()
         this.renderer?.remove()
+        this.#relocated = null
         this.#sectionProgress = null
         this.#tocProgress = null
         this.#pageProgress = null
@@ -357,6 +371,7 @@ export class View extends HTMLElement {
         return { ...progress, tocItem, pageItem }
     }
     #onRelocate(detail) {
+        this.#relocated = detail
         const { reason, range, index } = detail
         const location = this.#locate(detail)
         const cfi = this.getCFI(index, range)
