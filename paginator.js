@@ -4111,9 +4111,13 @@ export class Paginator extends HTMLElement {
             this.#rejectLayeredGesture(state)
             return
         }
-        const doc = this.#primaryView?.document
-        const selection = doc?.getSelection()
-        if (selection && selection.rangeCount > 0 && !selection.isCollapsed) {
+        // Two chapters can share the page, each with a selection of its own:
+        // the one under the finger counts too (readest/readest#9817)
+        const selecting = [this.#primaryView?.document, e.currentTarget].some(doc => {
+            const selection = doc?.getSelection?.()
+            return selection?.rangeCount > 0 && !selection.isCollapsed
+        })
+        if (selecting) {
             this.#rejectLayeredGesture(state)
             return
         }
