@@ -1085,6 +1085,8 @@ class View {
                 const kept = await this.#pageCache?.get()
                 this.#measured = Array.isArray(kept) ? kept : []
                 await yieldToFrame()
+                // A finger can have gone down since the wait above
+                if (waitForIdle) await waitForIdle()
                 if (this.document !== doc) return resolve()
 
                 this.#iframe.setAttribute('aria-label', doc.title)
