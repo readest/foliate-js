@@ -333,7 +333,7 @@ export class FixedLayout extends HTMLElement {
     // The section that turning one page put first on a spread: the pages around
     // it, up to the nearest wide page, are paired from it (see turnOnePage).
     #pairedFrom = null
-    // The latest goToSpread.
+    // The latest navigation to another spread.
     #navigation = null
     #index = -1
     defaultViewport
@@ -1317,13 +1317,20 @@ export class FixedLayout extends HTMLElement {
         finally { this.#loadingSpreads.delete(key) }
     }
 
-    async #showSpread(index, side) {
+    async #showSpread(index, side, drawFirst) {
+        const spread = this.#spreads[index]
+        const navigation = this.#navigation
         this.#left = null
         this.#right = null
         this.#center = null
 
         const frames = await this.#loadSpreadFrames(index)
         if (!frames) return false
+        if (drawFirst) {
+            await Promise.all(this.#render(side, false, frames, this.#scaleFactor))
+            if (this.#destroyed || navigation !== this.#navigation
+                || this.#spreads[index] !== spread) return false
+        }
         this.#touchSpread(`spread-${index}`)
         this.#center = frames.center
         this.#left = frames.left
@@ -1374,7 +1381,10 @@ export class FixedLayout extends HTMLElement {
         const index = frame.iframe.dataset.sectionIndex != null
             ? parseInt(frame.iframe.dataset.sectionIndex) : undefined
         const doc = frame.iframe.contentDocument
-        if (index == null || !doc || this.#overlayers.has(index)) return
+        const overlay = this.#overlayers.get(index)?.element
+        if (index == null || !doc || overlay?.parentNode === frame.element) return
+        // The page was on screen in another spread's frame.
+        overlay?.remove()
         this.dispatchEvent(new CustomEvent('create-overlayer', {
             detail: {
                 doc, index,
@@ -2307,11 +2317,11 @@ export class FixedLayout extends HTMLElement {
     }
     // After a regroup, go where the page a turn aimed at now sits: the page on
     // `side` of the spread it was headed for.
-    #goToPageOf(spread, side, reason) {
+    #goToPageOf(spread, side, reason, drawFirst) {
         const section = spread.center ?? spread[side] ?? spread.left ?? spread.right
         const target = this.getSpreadOf(section)
         this.#index = -1
-        return this.goToSpread(target.index, target.side, reason)
+        return this.goToSpread(target.index, target.side, reason, drawFirst)
     }
     get columnCount() {
         return computeSpreadColumnCount({
@@ -2637,10 +2647,11 @@ export class FixedLayout extends HTMLElement {
             if (center === section) return { index, side: 'center' }
         }
     }
-    async goToSpread(index, side, reason) {
+    // `drawFirst`: no preload has drawn the pages, so leave the ones on screen
+    // there until these are drawn.
+    async goToSpread(index, side, reason, drawFirst = false) {
         this.cancelPageTurn()
         if (index < 0 || index > this.#spreads.length - 1) return
-        const navigation = this.#navigation = {}
         if (index === this.#index) {
             // Moving to the other page of the spread on screen (a portrait view
             // shows one at a time): the side has to change with the page, or
@@ -2662,11 +2673,12 @@ export class FixedLayout extends HTMLElement {
         // now; the trim then drops a stale preload instead.
         if (this.#index >= 0) this.#touchSpread(`spread-${this.#index}`)
         this.#index = index
+        const navigation = this.#navigation = {}
         const spread = this.#spreads[index]
-        if (!await this.#showSpread(index, side)) {
+        if (!await this.#showSpread(index, side, drawFirst)) {
             // A navigation made since goes elsewhere: don't take it back here.
             if (!this.#destroyed && navigation === this.#navigation)
-                return this.#goToPageOf(spread, side, reason)
+                return this.#goToPageOf(spread, side, reason, drawFirst)
             return
         }
 
@@ -2737,8 +2749,11 @@ export class FixedLayout extends HTMLElement {
         }
 
         const pinned = new Set([`spread-${this.#index}`, `spread-${this.#pageTurn?.index}`])
+        // The spread being left stays on screen while the next one is drawn.
+        const isShown = key => Object.values(this.#prerenderedSpreads.get(key))
+            .some(({ element }) => element?.style.visibility === 'visible')
         const framesByAge = Array.from(this.#prerenderedSpreads.keys())
-            .filter(key => !pinned.has(key))
+            .filter(key => !pinned.has(key) && !isShown(key))
             .map(key => ({
                 key,
                 accessTime: this.#spreadAccessTime.get(key) || 0,
@@ -2903,7 +2918,8 @@ export class FixedLayout extends HTMLElement {
         const { sections } = this.book
         const spread = this.#spreads[this.#index]
         const [near, far] = this.rtl ? ['right', 'left'] : ['left', 'right']
-        const first = sections.indexOf(spread?.[near] ?? spread?.[far]) + (forward ? 1 : -1)
+        const first = forward && spread?.[far] ? sections.indexOf(spread[far])
+            : sections.indexOf(spread?.[near] ?? spread?.[far]) + (forward ? 1 : -1)
         const pairs = !this.#scrollMode && !this.#portrait && this.spread !== 'none'
             && spread && !spread.center
             && [sections[first], sections[first + 1]].every(s => s && s.pageSpread !== 'center')
@@ -2914,10 +2930,7 @@ export class FixedLayout extends HTMLElement {
         this.#turningBack = !forward
         this.#pairedFrom = sections[first]
         this.#regroup()
-        // The page that stays in view gets a new frame, which needs an overlayer.
-        for (const { element } of this.#overlayers.values()) element?.remove()
-        this.#overlayers.clear()
-        return this.#goToPageOf({ [near]: sections[first] }, near, 'page')
+        return this.#goToPageOf({ [near]: sections[first] }, near, 'page', true)
     }
     nextSection() {
         this.#selectToken = null
