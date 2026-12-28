@@ -2329,8 +2329,9 @@ export class FixedLayout extends HTMLElement {
         this.#turningBack = false
         if (this.#index === -1) return
         const section = this.book.sections[this.index]
+        const onEndPage = this.#spreads[this.#index]?.center === this.#endSection
         this.#spread(spreadMode)
-        const { index } = this.getSpreadOf(section)
+        const index = onEndPage ? this.#spreads.length - 1 : this.getSpreadOf(section).index
         this.#index = -1
         for (const frames of this.#prerenderedSpreads.values()) this.#discardFrames(frames)
         this.#prerenderedSpreads.clear()
@@ -2417,7 +2418,8 @@ export class FixedLayout extends HTMLElement {
         return this.book.sections.indexOf(section)
     }
     #showIndex(index) {
-        if (this.#spreads[index].center === this.#endSection) this.#indexBeforeEnd = this.index
+        if (this.#spreads[index].center === this.#endSection && this.#index >= 0)
+            this.#indexBeforeEnd = this.index
         this.#index = index
     }
     get pageColors() {
