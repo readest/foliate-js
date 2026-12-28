@@ -326,10 +326,17 @@ export const applyOverlayerViewBox = (frame, overlayer) => {
 }
 
 export class FixedLayout extends HTMLElement {
-    static observedAttributes = ['zoom', 'scale-factor', 'spread', 'flow', 'scroll-gap', 'scroll-direction', 'scroll-zoom', 'free-scroll', 'lock-pan-x']
+    static observedAttributes = ['zoom', 'scale-factor', 'spread', 'flow', 'scroll-gap', 'scroll-direction', 'scroll-zoom', 'free-scroll', 'lock-pan-x', 'end-page']
     #root = this.attachShadow({ mode: 'open' })
     #observer = new ResizeObserver(() => this.#render())
     #spreads
+    // The page after the book's last one, for what the host puts in the
+    // `end-page` slot, with the `end-page` attribute. Paginated it is a spread
+    // of its own, scrolled it is at the end of the strip. It isn't a page of
+    // the book: `index` goes on naming the one turned from.
+    #endPage = document.createElement('div')
+    #endSection = { load: () => ({ end: true }) }
+    #indexBeforeEnd = -1
     // The section that turning one page put first on a spread: the pages around
     // it, up to the nearest wide page, are paired from it (see turnOnePage).
     #pairedFrom = null
@@ -629,11 +636,26 @@ export class FixedLayout extends HTMLElement {
         :host([flow="scrolled"]) .scroll-page iframe {
             pointer-events: none;
         }
+        :host([flow="scrolled"]) .end-page {
+            position: absolute;
+            top: 100%;
+            left: 0;
+            right: 0;
+        }
+        :host([flow="scrolled"][scroll-direction="horizontal"]) .end-page {
+            top: 0;
+            bottom: 0;
+            left: auto;
+            right: auto;
+            inset-inline-start: 100%;
+        }
         /* Fit Page: a page smaller than the view sits in the middle of it, and
            a swipe stops at every page (#setSwipeStops). */
         .whole-pages .scroll-page {
             display: grid;
             align-content: center;
+        }
+        .whole-pages :is(.scroll-page, .end-page) {
             scroll-snap-align: start;
             scroll-snap-stop: always;
         }
@@ -669,6 +691,9 @@ export class FixedLayout extends HTMLElement {
             bottom: 0;
             margin: auto 0;
         }`)
+
+        this.#endPage.className = 'end-page'
+        this.#endPage.innerHTML = '<slot name="end-page"></slot>'
 
         this.#observer.observe(this)
         this.#followFingers(this)
@@ -719,6 +744,10 @@ export class FixedLayout extends HTMLElement {
             case 'lock-pan-x':
                 this.#applyPanLockToFrames()
                 this.#syncScrollPanLock()
+                break
+            case 'end-page':
+                if (this.#spreads) this.#regroup()
+                if (this.#scrollContainer) this.#renderScrollMode()
                 break
             case 'scroll-direction': {
                 const horizontal = value === 'horizontal'
@@ -961,6 +990,11 @@ export class FixedLayout extends HTMLElement {
         const src = srcOptionIsString ? srcOption : srcOption?.src
         const data = srcOptionIsString ? null : srcOption?.data
         const onZoom = srcOptionIsString ? null : srcOption?.onZoom
+        if (srcOption?.end) {
+            // The strip has it while scrolled
+            if (!this.#scrollMode) this.#hideEndPage()
+            return { end: true, element: this.#endPage }
+        }
         const element = document.createElement('div')
         element.setAttribute('dir', 'ltr')
         element.style.position = 'relative'
@@ -1011,6 +1045,11 @@ export class FixedLayout extends HTMLElement {
                 iframe.src = src
             }
         })
+    }
+    // Among the pages that are loaded and not on screen
+    #hideEndPage() {
+        this.#endPage.style.cssText = 'position: fixed; visibility: hidden; pointer-events: none'
+        this.#root.append(this.#endPage)
     }
     // The view box the scale factor applies to. A reader saves it with the
     // zoom and hands it back before the book opens, so a manual zoom keeps
@@ -1104,6 +1143,13 @@ export class FixedLayout extends HTMLElement {
         if (!preview) this.#layoutBox = { width, height }
         const portrait = this.#isPortrait({ width, height })
         if (!preview) this.#portrait = portrait
+        if (center?.end) {
+            // It has the view to itself at every zoom
+            Object.assign(center.element.style,
+                { display: 'block', width: `${this.clientWidth}px`, height: `${this.clientHeight}px` })
+            if (!preview) this.#setOverflow(false, false)
+            return []
+        }
         const blankWidth = left.width ?? right.width ?? 0
         const blankHeight = left.height ?? right.height ?? 0
         // Fit to the client box: a page taller than the view gets a classic
@@ -1486,7 +1532,8 @@ export class FixedLayout extends HTMLElement {
         let next = null
         for (const other of this.#scrollMounted)
             if (other.index > page.index && (!next || other.index < next.index)) next = other
-        this.#scrollContainer.insertBefore(page.el, next?.el ?? null)
+        this.#scrollContainer.insertBefore(page.el, next?.el
+            ?? (this.#endStop === null ? null : this.#endPage))
         this.#scrollMounted.add(page)
         this.#placeScrollPage(page)
     }
@@ -1565,7 +1612,14 @@ export class FixedLayout extends HTMLElement {
         const start = this.#scrollLayout.starts[index]
         const left = this.#getLengthLeft(index)
         const parts = this.#getPartStops(index)
-        return parts.length ? parts : left > 1 ? [start, start + left] : [start]
+        const stops = parts.length ? parts : left > 1 ? [start, start + left] : [start]
+        return this.#endStop !== null && index === this.#scrollPages.length - 1
+            ? [...stops, this.#endStop] : stops
+    }
+    // Where the end page starts on the strip, or null
+    get #endStop() {
+        return this.#scrollContainer?.contains(this.#endPage)
+            ? Math.max(this.#scrollLayout.total, this.#scrollViewLength()) : null
     }
     // Where Fit Page stops on a page shown in parts, one below the other
     // (`doc.pageParts`): at each part, unless one is zoomed taller than the view.
@@ -1619,6 +1673,11 @@ export class FixedLayout extends HTMLElement {
         this.#scrollContainer.classList.toggle('whole-pages', wholePages)
         this.#scrollContainer.style.width = horizontal ? total : cross
         this.#scrollContainer.style.height = horizontal ? cross : total
+        if (this.hasAttribute('end-page')) {
+            this.#endPage.style.cssText = horizontal ? `width: ${clientWidth}px`
+                : wholePages ? `height: ${clientHeight}px` : ''
+            if (!this.#scrollContainer.contains(this.#endPage)) this.#scrollContainer.append(this.#endPage)
+        } else this.#endPage.remove()
         if (wholePages) {
             // They sit in the middle of the strip, however wide the widest one
             // is: what is in the middle of the view stays there.
@@ -1713,6 +1772,12 @@ export class FixedLayout extends HTMLElement {
     #restOnScrollPage(index, behavior) {
         const { starts, sizes } = this.#scrollLayout
         const isOff = pos => Math.abs(pos - this.scrollTop)
+        // More of the end page is on screen than of the last page
+        const endStop = this.#endStop
+        if (endStop !== null && this.scrollTop > endStop - this.clientHeight / 2) {
+            if (isOff(endStop) >= 1) this.#scrollToPage(index, behavior, endStop)
+            return
+        }
         const stops = this.#getPartStops(index)
         const pos = stops.length ? stops.reduce((a, b) => isOff(b) < isOff(a) ? b : a)
             : clamp(this.scrollTop, starts[index], starts[index] + sizes[index] - this.clientHeight)
@@ -1721,12 +1786,15 @@ export class FixedLayout extends HTMLElement {
     // Go on by a page, after what is left to show of one zoomed taller than the
     // view. A turn during the last one goes on from the page that is headed for.
     #turnScrollPage(step, distance = this.clientHeight) {
-        const { index, pos, end, left } = this.#leftOfScrollPage(step)
+        const { index, pos, end, left, onEndPage } = this.#leftOfScrollPage(step)
         const stops = this.#getPartStops(index).filter(stop => (stop - pos) * step > 1)
         if (stops.length) this.#scrollToPage(index, this.#turnBehavior, stops.at(step > 0 ? 0 : -1))
+        else if (onEndPage && step < 0) this.#scrollToPage(index, this.#turnBehavior, end(index))
         else if (left > 1) this.#scrollToPage(index, this.#turnBehavior, pos + step * Math.min(left, distance))
         else if (this.#scrollPages[index + step])
             this.#scrollToPage(index + step, this.#turnBehavior, step > 0 ? undefined : end(index - 1))
+        else if (step > 0 && this.#endStop !== null)
+            this.#scrollToPage(index, this.#turnBehavior, this.#endStop)
     }
     #leftOfScrollPage(step) {
         const { starts, sizes } = this.#scrollLayout
@@ -1734,7 +1802,9 @@ export class FixedLayout extends HTMLElement {
         const index = placed === null ? this.#getScrollIndex() : this.#scrollCurrentIndex
         const pos = placed ?? this.scrollTop
         const end = index => starts[index] + sizes[index] - this.clientHeight
-        return { index, pos, end, left: step > 0 ? end(index) - pos : pos - starts[index] }
+        const onEndPage = this.#endStop !== null && pos >= this.#endStop - 1
+        return { index, pos, end, onEndPage,
+            left: onEndPage ? 0 : step > 0 ? end(index) - pos : pos - starts[index] }
     }
     // One wheel gesture turns one page: a notch, or a trackpad swipe with the
     // momentum after it. One that scrolled a page taller than the view ends
@@ -1822,6 +1892,8 @@ export class FixedLayout extends HTMLElement {
         this.#scrollLoadingCount = 0
         this.#scrollCurrentIndex = -1
         if (this.#scrollContainer) {
+            // A spread kept from before the strip can hold it
+            if (this.#endStop !== null) this.#hideEndPage()
             this.#scrollContainer.remove()
             this.#scrollContainer = null
         }
@@ -2239,6 +2311,7 @@ export class FixedLayout extends HTMLElement {
             }
             return arr
         }, [{}])
+        if (this.hasAttribute('end-page')) this.#spreads.push({ center: this.#endSection })
     }
     #getPairedSides() {
         const sides = new Map()
@@ -2338,9 +2411,14 @@ export class FixedLayout extends HTMLElement {
         if (this.#index < 0 || !this.#spreads) return -1
         const spread = this.#spreads[this.#index]
         if (!spread) return -1
+        if (spread.center === this.#endSection) return this.#indexBeforeEnd
         const section = spread.center ?? (this.#side === 'left'
             ? spread.left ?? spread.right : spread.right ?? spread.left)
         return this.book.sections.indexOf(section)
+    }
+    #showIndex(index) {
+        if (this.#spreads[index].center === this.#endSection) this.#indexBeforeEnd = this.index
+        this.#index = index
     }
     get pageColors() {
         return this.#pageColors
@@ -2386,6 +2464,13 @@ export class FixedLayout extends HTMLElement {
                 >= this.#scrollTotalLength() - 2
         return this.getPageTurnKey(1) === null
     }
+    // The end of the last page is on screen, or the end page after it
+    get atLastPage() {
+        if (this.#scrollMode) return this.#scrollProgression() + this.#scrollViewLength()
+            >= Math.max(this.#scrollLayout.total, this.#scrollViewLength()) - 2
+        const next = this.getPageTurnKey(1)
+        return next === null || next === 'end'
+    }
     // A flat turn moves the existing iframe elements. They are never detached,
     // copied to bitmaps, or redrawn while the finger is down.
     #syncTurnLayout() {
@@ -2403,7 +2488,8 @@ export class FixedLayout extends HTMLElement {
         const key = this.getPageTurnKey(forward ? 1 : -1)
         if (!key || this.#scrollMode || this.#destroyed) return false
         const [indexText, explicitSide] = key.split(':')
-        return this.#prepareTurnTo(forward, Number(indexText), explicitSide || undefined, turn)
+        const index = key === 'end' ? this.#spreads.length - 1 : Number(indexText)
+        return this.#prepareTurnTo(forward, index, explicitSide || undefined, turn)
     }
     async #prepareTurnTo(forward, index, explicitSide, turn) {
         // Pin the destination while it loads and draws: a preload finishing
@@ -2549,7 +2635,7 @@ export class FixedLayout extends HTMLElement {
         // As goToSpread does: the spread being left outranks the preloads made
         // while it was shown, so the trim keeps it for a turn back.
         this.#touchSpread(`spread-${this.#index}`)
-        this.#index = turn.index
+        this.#showIndex(turn.index)
         this.#side = turn.side
         this.#left = turn.frames.left
         this.#right = turn.frames.right
@@ -2612,8 +2698,11 @@ export class FixedLayout extends HTMLElement {
         if (this.#scrollMode || !spreads?.[this.#index] || Math.abs(delta) > 1) return null
         // Turning one page puts other pages at the same index.
         const paired = this.#pairedFrom ? `:${this.book.sections.indexOf(this.#pairedFrom)}` : ''
-        const key = (index, side) => this.#portrait && !spreads[index].center
-            ? `${index}:${side}${paired}` : paired ? `${index}:${paired}` : `${index}`
+        const key = (index, side) => {
+            if (spreads[index].center === this.#endSection) return 'end'
+            return this.#portrait && !spreads[index].center
+                ? `${index}:${side}${paired}` : paired ? `${index}:${paired}` : `${index}`
+        }
         if (!delta) return key(this.#index, this.#side)
         // next() first reveals the hidden page of a portrait spread.
         const toward = delta > 0 !== this.rtl ? 'right' : 'left'
@@ -2672,7 +2761,7 @@ export class FixedLayout extends HTMLElement {
         // trim in #preloadNextSpreads evicted it on each backward turn. Bump it
         // now; the trim then drops a stale preload instead.
         if (this.#index >= 0) this.#touchSpread(`spread-${this.#index}`)
-        this.#index = index
+        this.#showIndex(index)
         const navigation = this.#navigation = {}
         const spread = this.#spreads[index]
         if (!await this.#showSpread(index, side, drawFirst)) {
@@ -2777,7 +2866,7 @@ export class FixedLayout extends HTMLElement {
         if (!frames) return
         for (const frame of Object.values(frames)) {
             if (removeOverlays) this.#removeOverlayerForFrame(frame)
-            frame.element?.remove()
+            if (!frame.end || !this.#scrollMode) frame.element?.remove()
             frame.release?.()
             frame.release = null
         }

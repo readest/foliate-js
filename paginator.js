@@ -2136,7 +2136,7 @@ export class Paginator extends HTMLElement {
     static observedAttributes = [
         'flow', 'gap', 'column-gap', 'margin-top', 'margin-bottom', 'margin-left', 'margin-right',
         'max-inline-size', 'max-block-size', 'max-column-count',
-        'no-preload', 'no-background', 'no-continuous-scroll',
+        'no-preload', 'no-background', 'no-continuous-scroll', 'end-page',
     ]
     #root = this.attachShadow({ mode: 'open' })
     #observer = new ResizeObserver(() => this.render())
@@ -2147,6 +2147,11 @@ export class Paginator extends HTMLElement {
     #footer
     #outer
     #outerMoving
+    // The page after the book's last one, for what the host puts in the
+    // `end-page` slot, with the `end-page` attribute. It holds no text: the
+    // reading position stays on the last page of the book.
+    #endPage
+    #located // what the last relocate on a page of the book reported
     #outerContent
     #outerObserver = new ResizeObserver(() => this.#clipOuter())
     #views = new Map() // Map<sectionIndex, View>
@@ -2367,6 +2372,21 @@ export class Paginator extends HTMLElement {
         :host(:not([flow="scrolled"])) #container::after {
             content: '';
             flex: 0 0 var(--_last-page-padding, 0px);
+            order: 1;
+        }
+        #end-page {
+            /* above the background, as the views are */
+            position: relative;
+            flex: 0 0 100%;
+            order: 2;
+            min-width: 0;
+            overflow: hidden;
+        }
+        #end-page[hidden] {
+            display: none;
+        }
+        :host([flow="scrolled"]) #container:not(.vertical) #end-page {
+            flex-basis: auto;
         }
         /* Apple WebKit (iOS/macOS) composites large, persistent layers without
            the ~1s Blink freeze Android Chromium hits at high DPR (the reason
@@ -2443,7 +2463,9 @@ export class Paginator extends HTMLElement {
         <div id="top">
             <div id="background" part="filter"></div>
             <div id="header"></div>
-            <div id="container" part="container"></div>
+            <div id="container" part="container">
+                <div id="end-page" hidden><slot name="end-page"></slot></div>
+            </div>
             <div id="footer"></div>
             <div id="outer"><div><div></div></div></div>
         </div>
@@ -2452,6 +2474,7 @@ export class Paginator extends HTMLElement {
         this.#top = this.#root.getElementById('top')
         this.#background = this.#root.getElementById('background')
         this.#container = this.#root.getElementById('container')
+        this.#endPage = this.#root.getElementById('end-page')
         // Off in WebKit, rather than only not trusted, so the strip isn't
         // corrected twice once WebKit does anchor it (#foldsStripChange).
         // Chromium names AppleWebKit too, and then Chrome.
@@ -2750,6 +2773,9 @@ export class Paginator extends HTMLElement {
                     }
                 }
                 break
+            case 'end-page':
+                this.#syncEndPage()
+                break
         }
     }
     // Where a section's measured extent is kept between opens (see View's `#measured`):
@@ -2799,6 +2825,7 @@ export class Paginator extends HTMLElement {
     // stay, and the next section loads behind them, ready for a swipe or scroll
     extend(book) {
         this.open(book)
+        this.#syncEndPage()
         // A load still running may be past looking for more sections
         this.#fillPromise = Promise.resolve(this.#filling ? this.#fillPromise : null)
             .then(() => this.#preloadNext())
@@ -3003,8 +3030,7 @@ export class Paginator extends HTMLElement {
         const sorted = this.#sortedViews
         const myPos = sorted.findIndex(([i]) => i === index)
         const nextEntry = sorted[myPos + 1]
-        if (nextEntry) this.#container.insertBefore(view.element, nextEntry[1].element)
-        else this.#container.append(view.element)
+        this.#container.insertBefore(view.element, nextEntry?.[1].element ?? this.#endPage)
         this.#syncA11y()
         return view
     }
@@ -3561,7 +3587,8 @@ export class Paginator extends HTMLElement {
         return this.#renderedEnd - this.#getViewOffset(this.#primaryIndex)
     }
     get page() {
-        return Math.floor(((this.start + this.end) / 2) / this.size)
+        const page = Math.floor(((this.start + this.end) / 2) / this.size)
+        return this.#onEndPage ? page - 1 : page
     }
     get pages() {
         const primaryView = this.#primaryView
@@ -3594,10 +3621,26 @@ export class Paginator extends HTMLElement {
     get #renderedPage() {
         return Math.floor(((this.#renderedStart + this.#renderedEnd) / 2) / this.size)
     }
-    get #renderedPages() {
+    get #viewPages() {
         // A partial last page is a page. The tolerance absorbs layout-unit
         // rounding, which can leave a half page a hair under half (readest#7303).
         return Math.ceil(this.#renderedViewSize / this.size - 0.01)
+    }
+    get #renderedPages() {
+        return this.#viewPages + (this.#endPage.hidden ? 0 : 1)
+    }
+    // Scrolled, the length of the strip: the views and what follows them
+    get #stripSize() {
+        return this.#renderedViewSize + this.#endPage.getBoundingClientRect()[this.sideProp]
+    }
+    // Scrolled, the end page is not a page of its own
+    get #onEndPage() {
+        return !this.scrolled && !this.#endPage.hidden && this.#renderedPage >= this.#viewPages
+    }
+    #syncEndPage() {
+        const last = this.#sortedViews.at(-1)?.[0]
+        this.#endPage.hidden = !this.hasAttribute('end-page')
+            || last == null || this.#adjacentIndex(1, last) != null
     }
     // Sections are sized by columns so the next one can start beside the
     // previous one's end, which leaves the book's last section ending partway
@@ -3605,8 +3648,9 @@ export class Paginator extends HTMLElement {
     // turn to the last page short of it (readest#7303).
     #padLastPage() {
         const padding = this.scrolled || !this.size ? 0
-            : this.#renderedPages * this.size - this.#renderedViewSize
+            : this.#viewPages * this.size - this.#renderedViewSize
         this.#container.style.setProperty('--_last-page-padding', `${Math.max(0, padding)}px`)
+        this.#syncEndPage()
     }
     set containerPosition(newVal) {
         // Still where script last put it: script scrolls the page, no finger or
@@ -3872,13 +3916,13 @@ export class Paginator extends HTMLElement {
     #atSectionBoundary(dir) {
         // WebKit can report rubber-band offsets beyond either end.
         const position = this.#vertical ? -this.containerPosition : this.containerPosition
-        const max = Math.max(0, this.#renderedViewSize - this.size)
+        const max = Math.max(0, this.#stripSize - this.size)
         return dir < 0 ? position <= 2 : position >= max - 2
     }
     #turnSingleSection(dir, event) {
         if (!this.#canHandleSingleSection(event) || !this.#atSectionBoundary(dir)
             || this.#adjacentIndex(dir) == null) return false
-        const max = Math.max(0, this.#renderedViewSize - this.size)
+        const max = Math.max(0, this.#stripSize - this.size)
         const position = Math.max(0, Math.min(max,
             this.#vertical ? -this.containerPosition : this.containerPosition))
         this.containerPosition = this.#vertical ? -position : position
@@ -3932,7 +3976,7 @@ export class Paginator extends HTMLElement {
                 return
             }
             const sign = this.#vertical ? -1 : 1
-            const extent = this.#renderedViewSize - this.size
+            const extent = this.#stripSize - this.size
             const to = commit ? pull.from + sign * pull.dir * this.size : pull.from
             const target = sign * Math.max(0, Math.min(extent, sign * to))
             await rafAnimateScroll(this.containerPosition, target, 250, easeOutQuad,
@@ -5026,6 +5070,9 @@ export class Paginator extends HTMLElement {
     async #scrollToAnchor(anchor, reason = 'anchor', smooth = false, focus = null) {
         this.#flushRelocate()
         this.#anchor = anchor
+        if (anchor === this.#endPage) return this.scrolled
+            ? this.#scrollTo(Math.max(0, this.#stripSize - this.size), reason)
+            : this.#scrollToPage(this.#renderedPages - 1, reason)
         const rects = uncollapse(anchor)?.getClientRects?.()
         // if anchor is an element or a range
         if (rects) {
@@ -5385,6 +5432,16 @@ export class Paginator extends HTMLElement {
             return
         }
         this.#relocatedAt = this.#anchorRelocatedAt = null
+        // Off screen, focus must not scroll to what it holds
+        this.#endPage.inert = !this.scrolled && !this.#onEndPage
+        if (this.#onEndPage) {
+            this.#anchor = this.#endPage
+            this.#relocatedAt = this.containerPosition
+            this.#replaceBackground()
+            if (this.#located) this.dispatchEvent(new CustomEvent('relocate',
+                { detail: { ...this.#located, reason } }))
+            return
+        }
         // In multi-view, detect which section is primary
         if (this.#views.size > 1) {
             if (reason !== 'anchor' && reason !== 'navigation') this.#detectPrimaryView()
@@ -5473,7 +5530,8 @@ export class Paginator extends HTMLElement {
         }
         // Update per-column backgrounds for the current scroll position
         if (!this.scrolled) this.#replaceBackground()
-        this.dispatchEvent(new CustomEvent('relocate', { detail: this.#inSection(detail) }))
+        this.#located = this.#inSection(detail)
+        this.dispatchEvent(new CustomEvent('relocate', { detail: this.#located }))
     }
     // Where the page on screen starts in a view's text, and how much of it
     // the page holds
@@ -5519,7 +5577,7 @@ export class Paginator extends HTMLElement {
             ...this.#inSection({ range, index, fraction, size }),
             page: Math.floor(((start + end) / 2) / this.size),
             pages: Math.round(viewSize / this.size),
-            atEnd: this.atEnd,
+            atEnd: this.atLastPage,
         }
     }
     // A jump that lays out its section alone starts a spread at its target.
@@ -6190,8 +6248,8 @@ export class Paginator extends HTMLElement {
     #scrollNext(distance) {
         if (this.#views.size === 0) return true
         if (this.scrolled) {
-            if (this.#renderedViewSize - this.#renderedEnd > 2) return this.#scrollTo(
-                Math.min(this.#renderedViewSize, distance ? this.#renderedStart + distance : this.#renderedEnd), null, true)
+            if (this.#stripSize - this.#renderedEnd > 2) return this.#scrollTo(
+                Math.min(this.#stripSize, distance ? this.#renderedStart + distance : this.#renderedEnd), null, true)
             return !this.atEnd
         }
         // A section still loading shows one blank page: turning on from it
@@ -6221,10 +6279,17 @@ export class Paginator extends HTMLElement {
         return this.#adjacentIndex(-1, firstIndex) == null && this.#renderedPage <= 0
     }
     get atEnd() {
+        return this.#isAtEnd(this.#stripSize, this.#renderedPages)
+    }
+    // The end of the text is on screen, or the end page after it
+    get atLastPage() {
+        return this.#isAtEnd(this.#renderedViewSize, this.#viewPages)
+    }
+    #isAtEnd(size, pages) {
         const sorted = this.#sortedViews
         const lastIndex = sorted[sorted.length - 1]?.[0] ?? this.#primaryIndex
-        if (this.scrolled) return this.#adjacentIndex(1, lastIndex) == null && this.#renderedViewSize - this.#renderedEnd <= 2
-        return this.#adjacentIndex(1, lastIndex) == null && this.#renderedPage >= this.#renderedPages - 1
+        if (this.#adjacentIndex(1, lastIndex) != null) return false
+        return this.scrolled ? size - this.#renderedEnd <= 2 : this.#renderedPage >= pages - 1
     }
     #adjacentIndex(dir, fromIndex) {
         if (fromIndex === undefined) fromIndex = this.#primaryIndex
@@ -6366,7 +6431,9 @@ export class Paginator extends HTMLElement {
     // A preview never calls #afterScroll: reading progress/history stay put.
     getPageTurnKey(delta = 0) {
         if (this.scrolled || this.#vertical || !this.size) return null
-        const offset = (this.#renderedPage + delta) * this.size
+        const page = this.#renderedPage + delta
+        const offset = page * this.size
+        if (!this.#endPage.hidden && page === this.#viewPages) return 'end'
         if (offset < 0 || offset >= this.#renderedViewSize - 1) return null
         for (const [index, view] of this.#sortedViews) {
             const start = this.#getViewOffset(index)
