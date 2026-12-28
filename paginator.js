@@ -1085,6 +1085,8 @@ class View {
                 const kept = await this.#pageCache?.get()
                 this.#measured = Array.isArray(kept) ? kept : []
                 await yieldToFrame()
+                // A finger can have gone down since the wait above
+                if (waitForIdle) await waitForIdle()
                 if (this.document !== doc) return resolve()
 
                 this.#iframe.setAttribute('aria-label', doc.title)
@@ -2916,6 +2918,7 @@ export class Paginator extends HTMLElement {
         if (!keepPage) for (const i of this.#textSides.keys())
             if (index <= i) this.#textSides.delete(i)
         let offsetBeforeExpand = null
+        let textBeforeExpand = null
         let place = null
         const cache = this.#pageCache
         const view = new View({
@@ -2924,6 +2927,12 @@ export class Paginator extends HTMLElement {
             beforeExpand: () => {
                 offsetBeforeExpand = index < this.#primaryIndex && this.#foldsStripChange()
                     ? this.containerPosition : null
+                // The text in view, unless the reader has scrolled on since. Told
+                // before the view's new size: a shorter strip can clamp the offset.
+                const seen = this.#textInView
+                textBeforeExpand = this.scrolled && seen?.view === view
+                    && Math.abs(this.#renderedStart - this.#getViewOffset(index) - seen.from) < 1
+                    ? seen : null
                 const before = !this.scrolled && !this.#relayingOut
                     && index < this.#primaryIndex
                 // In more columns #layOutViewsAfter keeps the page
@@ -2975,11 +2984,9 @@ export class Paginator extends HTMLElement {
                         this.#scrollTo(Math.abs(this.containerPosition) + moved, 'anchor')
                 }
                 // Scrolled, nothing else holds the text when a font that comes
-                // in late reflows it. Not if the reader has scrolled on since.
-                const seen = this.#textInView
-                if (this.scrolled && view.fontsCame && seen?.view === view
-                    && Math.abs(this.#renderedStart - this.#getViewOffset(index) - seen.from) < 1) {
-                    const moved = this.#textAt(seen.text) - seen.at
+                // in late reflows it.
+                if (textBeforeExpand && view.fontsCame) {
+                    const moved = this.#textAt(textBeforeExpand.text) - textBeforeExpand.at
                     if (Math.abs(moved) > 0.5)
                         this.#scrollTo(this.#renderedStart + moved, 'anchor')
                 }
@@ -4106,9 +4113,13 @@ export class Paginator extends HTMLElement {
             this.#rejectLayeredGesture(state)
             return
         }
-        const doc = this.#primaryView?.document
-        const selection = doc?.getSelection()
-        if (selection && selection.rangeCount > 0 && !selection.isCollapsed) {
+        // Two chapters can share the page, each with a selection of its own:
+        // the one under the finger counts too (readest/readest#9817)
+        const selecting = [this.#primaryView?.document, e.currentTarget].some(doc => {
+            const selection = doc?.getSelection?.()
+            return selection?.rangeCount > 0 && !selection.isCollapsed
+        })
+        if (selecting) {
             this.#rejectLayeredGesture(state)
             return
         }
@@ -5815,14 +5826,15 @@ export class Paginator extends HTMLElement {
             // Adjacent sections reuse the primary view's cached layout
             // — they must NOT call #beforeRender, which would modify
             // global state (direction, CSS classes, dir attribute, etc.).
-            const cachedLayout = this.#lastLayout
+            // Read as the section renders: a resize while it loaded changed
+            // the layout, and left out this view (readest/readest#9816).
             const beforeRender = () => {
                 // Keep any scrolling since the placeholder went in; only its
                 // change in size when the content renders needs compensating.
                 if (isPrepend)
                     startBefore = this.#renderedStart
                         - view.element.getBoundingClientRect()[this.sideProp]
-                return cachedLayout
+                return this.#lastLayout
             }
             await view.load(src, data, afterLoad, beforeRender, async () => {
                 // touchend queues the snap in rAF. Require two idle frames so
