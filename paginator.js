@@ -5820,14 +5820,15 @@ export class Paginator extends HTMLElement {
             // Adjacent sections reuse the primary view's cached layout
             // — they must NOT call #beforeRender, which would modify
             // global state (direction, CSS classes, dir attribute, etc.).
-            const cachedLayout = this.#lastLayout
+            // Read as the section renders: a resize while it loaded changed
+            // the layout, and left out this view (readest/readest#9816).
             const beforeRender = () => {
                 // Keep any scrolling since the placeholder went in; only its
                 // change in size when the content renders needs compensating.
                 if (isPrepend)
                     startBefore = this.#renderedStart
                         - view.element.getBoundingClientRect()[this.sideProp]
-                return cachedLayout
+                return this.#lastLayout
             }
             await view.load(src, data, afterLoad, beforeRender, async () => {
                 // touchend queues the snap in rAF. Require two idle frames so
