@@ -993,9 +993,10 @@ class View {
     // `beforeExpand` returned false), settles once it has
     relayout = null
     #endLoad = null
-    constructor({ container, onExpand, beforeExpand, spread, pageCache }) {
+    constructor({ container, onExpand, beforeExpand, onFonts, spread, pageCache }) {
         this.container = container
         this.onExpand = onExpand
+        this.onFonts = onFonts
         this.#pageCache = pageCache
         // Called before expand() gives the view its new size
         this.beforeExpand = beforeExpand
@@ -1162,6 +1163,11 @@ class View {
                 // (see https://bugzilla.mozilla.org/show_bug.cgi?id=1832939)
                 // until the bug is fixed we can at least account for font load
                 this.fontReady = fontsReady(doc).then(() => this.expand())
+                // That settles before the host's own fonts are asked for, and
+                // one of those can leave the body its size. WebKit doesn't send
+                // `loadingdone`.
+                doc.fonts?.addEventListener('loading', () =>
+                    doc.fonts.ready.then(() => this.onFonts?.()))
 
                 resolve()
             }, { once: true })
@@ -3025,6 +3031,17 @@ export class Paginator extends HTMLElement {
                     this.#scrollToAnchor(this.#anchor)
                 }
             },
+            // Paginated, a font that comes in late can move the place a jump
+            // went to onto another page and keep the section's length, which
+            // expands nothing. A page the reader has turned to since stays.
+            onFonts: () => this.#whenIdle().then(() => {
+                if (this.scrolled || this.#primaryIndex !== index
+                    || this.#views.get(index) !== view || this.#anchoredAt == null
+                    || Math.abs(this.containerPosition - this.#anchoredAt) >= 1) return
+                // A jump under way goes to its place once it is laid out (#anchoredHere)
+                this.#relocatedAt = this.#anchorRelocatedAt = null
+                if (!this.#stabilizing) this.#scrollToAnchor(this.#anchor)
+            }),
         })
         this.#views.set(index, view)
         const sorted = this.#sortedViews
