@@ -1164,8 +1164,10 @@ class View {
                 // until the bug is fixed we can at least account for font load
                 this.fontReady = fontsReady(doc).then(() => this.expand())
                 // That settles before the host's own fonts are asked for, and
-                // one of those can leave the body its size.
-                doc.fonts?.addEventListener('loadingdone', () => this.onFonts?.())
+                // one of those can leave the body its size. WebKit doesn't send
+                // `loadingdone`.
+                doc.fonts?.addEventListener('loading', () =>
+                    doc.fonts.ready.then(() => this.onFonts?.()))
 
                 resolve()
             }, { once: true })
