@@ -2661,11 +2661,18 @@ export class Paginator extends HTMLElement {
                 this.next()
         }, 700)
         this.addEventListener('load', ({ detail: { doc } }) => {
+            // A key let go outside the document (Alt+Tab, a shortcut of the
+            // system) sends no keyup here, and a held key repeats: from its
+            // press on, the pointer has the selection (readest#10068).
             let isPointerSelecting = false
-            doc.addEventListener('pointerdown', () => isPointerSelecting = true)
-            doc.addEventListener('pointerup', () => isPointerSelecting = false)
             let isKeyboardSelecting = false
-            doc.addEventListener('keydown', () => isKeyboardSelecting = true)
+            doc.addEventListener('pointerdown', () => {
+                isPointerSelecting = true
+                isKeyboardSelecting = false
+            })
+            doc.addEventListener('pointerup', () => isPointerSelecting = false)
+            doc.addEventListener('pointercancel', () => isPointerSelecting = false)
+            doc.addEventListener('keydown', () => isKeyboardSelecting = !isPointerSelecting)
             doc.addEventListener('keyup', () => isKeyboardSelecting = false)
             doc.addEventListener('selectionchange', () => {
                 if (this.scrolled) return
