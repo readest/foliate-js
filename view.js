@@ -268,6 +268,11 @@ export class View extends HTMLElement {
             this.renderer = document.createElement('foliate-paginator')
         }
         this.renderer.setAttribute('exportparts', 'head,foot,filter,container')
+        // What the host puts in the view's `end-page` slot goes on the page
+        // after the book's last one (the renderer's `end-page` attribute)
+        const endPage = document.createElement('slot')
+        endPage.name = endPage.slot = 'end-page'
+        this.renderer.append(endPage)
         this.renderer.addEventListener('load', e => this.#onLoad(e.detail))
         this.renderer.addEventListener('relocate', e => this.#onRelocate(e.detail))
         // A page painted for a capture, then null once the reading position is back
