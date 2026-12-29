@@ -6464,9 +6464,10 @@ export class Paginator extends HTMLElement {
     get previewShift() {
         return this.#previewShift
     }
-    async previewPage(forward, capture, signal) {
+    // `pages`: how many pages away the previewed page is
+    async previewPage(forward, capture, signal, pages = 1) {
         if (signal?.aborted || this.#pagePreview || this.#locked || this.#stabilizing || this.#touchScrolled) return null
-        const delta = forward ? 1 : -1
+        const delta = forward ? pages : -pages
         const key = this.getPageTurnKey(delta)
         if (!key) return null // unloaded sections use normal navigation
         let release
