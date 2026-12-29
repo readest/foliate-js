@@ -1665,7 +1665,13 @@ export class FixedLayout extends HTMLElement {
             // that: a turn or a swipe is over when it has stopped moving.
             if (this.#turning || this.#swipeStops) {
                 if (this.scrollTop !== last) return this.#awaitScrollRest(this.scrollTop)
-                if (this.#turning) this.#scrollToPage(this.#scrollCurrentIndex, undefined, this.#scrollPlacedAt)
+                if (this.#turning) {
+                    this.#scrollToPage(this.#scrollCurrentIndex, undefined, this.#scrollPlacedAt)
+                    // The browser still adds what it had scrolled of the turn
+                    // and not shown yet: look again whether it is there.
+                    this.#turnStarted = true
+                    if (!this.#turning) return this.#awaitScrollRest()
+                }
             }
             this.#turnStarted = false
             const scrolled = this.#scrolling
@@ -1679,9 +1685,11 @@ export class FixedLayout extends HTMLElement {
                     if (limit && (this.scrollTop - pos) * limit.step > 5)
                         this.#scrollToPage(limit.index, this.#turnBehavior, pos)
                     else this.#restOnScrollPage(this.#getScrollIndex(), this.#turnBehavior)
-                    // A swipe that still pushes on at the end of the strip
-                    // cancels this without a scroll event.
-                    if (this.#turning) this.#awaitScrollRest()
+                    // It isn't at rest until it is there: reported before, the
+                    // place would be the reader's, and the way back would end
+                    // there on a busy machine. A swipe that still pushes on at
+                    // the end of the strip cancels this without a scroll event.
+                    if (this.#turning) return this.#awaitScrollRest()
                 }
             }
             // Report location only after scroll settles to avoid
