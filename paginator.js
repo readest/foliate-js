@@ -2209,6 +2209,7 @@ export class Paginator extends HTMLElement {
     #pagePreview = null
     #previewShift = 0
     #cancelPagePreview = null
+    #heldTurn = null // a turn the host draws and has yet to make (holdTurn)
     #styles
     #styleMap = new WeakMap()
     #mediaQuery = matchMedia('(prefers-color-scheme: dark)')
@@ -4862,10 +4863,15 @@ export class Paginator extends HTMLElement {
     #landTurn() {
         if (this.scrolled) return
         if (this.#vtDrag) this.#rejectLayeredGesture(this.#touchState)
+        const held = this.#heldTurn
         const turn = this.#interruptScrollAnim('abort')
-            ?? this.#vtProgrammatic ?? this.#vtFinishing
+            ?? this.#vtProgrammatic ?? this.#vtFinishing ?? held
         if (!turn || turn.landed) return
         turn.landed = true
+        if (turn === held) {
+            const offset = this.#getViewOffset(held.index) + held.offset
+            turn.targetOffset = this.#rtl ? -offset : offset
+        }
         // The page's new size can reach past the end of the old strip
         this.#container.style.setProperty('--_last-page-padding', `${this.size}px`)
         this.containerPosition = turn.targetOffset
@@ -6574,6 +6580,20 @@ export class Paginator extends HTMLElement {
             this.#cancelPagePreview = null
             this.#locked = false
             release()
+        }
+    }
+    // For a host that draws a turn itself and calls next() or prev() only once
+    // that has ended: a new layout in the meantime makes the turn here first,
+    // or it would go on from the old page laid out anew, past text not shown
+    // yet. Returns a function that ends this and tells whether it was made.
+    holdTurn(forward) {
+        const [index, page] = this.getPageTurnKey(forward ? 1 : -1)?.split(':').map(Number) ?? []
+        // Nothing to hold before an unloaded section or the page after the last
+        const turn = page >= 0 ? { index, offset: page * this.size, reason: 'page' } : null
+        this.#heldTurn = turn
+        return () => {
+            if (this.#heldTurn === turn) this.#heldTurn = null
+            return !!turn?.landed
         }
     }
     async next(distance, options) {
