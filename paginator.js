@@ -1352,6 +1352,11 @@ class View {
         this.#finishColumns(availableWidth, availableHeight)
     }
     #finishColumns(availableWidth, availableHeight) {
+        // expand() left the root at the old page's size: lay the columns out,
+        // and count them, at the new one
+        const { style } = this.document.documentElement
+        const side = this.#pagesDown ? 'height' : 'width'
+        if (style[side]) style[side] = `${this.#size / this.#columnCount}px`
         this.setImageSize(availableWidth, availableHeight)
         this.#demoteUnfragmentableBoxes(availableWidth, availableHeight)
         // a break the new styles no longer apply mustn't keep its spacers
