@@ -297,11 +297,14 @@ const getFontScale = doc => {
 // span, a <br> leaves that flow and sits at the end of its line, and it still
 // breaks the line in copied text. Measured after the text layer is laid out,
 // so a layer built while hidden gets them at its first render with a size;
-// a rotated page keeps pdf.js's layout.
+// a rotated page keeps pdf.js's layout. So does WebKit: its <br> has no box, so
+// it is in nobody's way, and once wrapped, a word pressed at a line's start on
+// an iPhone was selected from the end of the line above.
 const placeLineBreaks = container => {
     if (container.querySelector('.endOfLine')) return
     const box = container.getBoundingClientRect()
     if (!box.width || !box.height || Number(container.dataset.mainRotation)) return
+    if (!container.querySelector('br')?.getBoundingClientRect().height) return
     const breaks = []
     for (const br of container.querySelectorAll('br')) {
         let line = br.previousElementSibling
@@ -320,14 +323,8 @@ const placeLineBreaks = container => {
         end.style.top = `${y * 100}%`
         // Read Aloud puts a space before the <br>; it must not take up room
         end.style.whiteSpace = 'normal'
-        // WebKit has no place for a selection to start after a <br> that ends
-        // its box, so a word pressed at the next line's start was selected
-        // from the end of this line. An empty box after the <br> gives one,
-        // if it has a height.
-        const stop = br.ownerDocument.createElement('span')
-        stop.style.height = '1px'
         br.replaceWith(end)
-        end.append(br, stop)
+        end.append(br)
     }
 }
 
