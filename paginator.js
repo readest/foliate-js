@@ -1166,8 +1166,11 @@ class View {
                 // That settles before the host's own fonts are asked for, and
                 // one of those can leave the body its size. WebKit doesn't send
                 // `loadingdone`.
-                doc.fonts?.addEventListener('loading', () =>
-                    doc.fonts.ready.then(() => this.onFonts?.()))
+                doc.fonts?.addEventListener('loading', () => doc.fonts.ready.then(() => {
+                    // Paginated, Firefox has not counted the pages again yet
+                    if (this.#column) this.expand(true)
+                    this.onFonts?.()
+                }))
 
                 resolve()
             }, { once: true })
