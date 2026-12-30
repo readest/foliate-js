@@ -141,6 +141,43 @@ export const getClip = (el, clips) => {
     return clip
 }
 
+// How far the text of a PDF text layer is turned, clockwise: with the whole
+// layer, as on a page with a /Rotate, and by its own run. In quarter turns, which
+// a file can have a hair off.
+const getTurn = run => {
+    const { a, b } = new DOMMatrix(getComputedStyle(run.closest('.textLayer')).transform)
+    const own = parseFloat(getComputedStyle(run).getPropertyValue('--rotate')) || 0
+    const turn = Math.atan2(b, a) * 180 / Math.PI + own
+    return (Math.round(turn / 90) * 90 + 360) % 360
+}
+
+// Where a rect is once the page is turned clockwise about its origin
+const turnRect = ({ left, top, right, bottom }, turn) => {
+    const [l, t, r, b] = turn === 90 ? [-bottom, left, -top, right]
+        : turn === 180 ? [-right, -bottom, -left, -top] : [top, -right, bottom, -left]
+    return { left: l, top: t, right: r, bottom: b, width: r - l, height: b - t }
+}
+
+// Marks are drawn for lines of upright text. For turned text, `draw` them where
+// they would be with it upright, and turn them with it.
+const isTurned = rects => rects.some(rect => rect.turn)
+const drawTurned = (draw, rects, options) => {
+    const marks = [...new Set(rects.map(rect => rect.turn))].map(turn => {
+        const turned = rects.filter(rect => rect.turn === turn)
+        if (!turn) return draw(turned, options)
+        const mark = draw(turned.map(rect => ({
+            ...turnRect(rect, 360 - turn),
+            page: rect.page && turnRect(rect.page, 360 - turn),
+        })), options)
+        mark.setAttribute('transform', `rotate(${turn})`)
+        return mark
+    })
+    if (marks.length === 1) return marks[0]
+    const g = createSVGElement('g')
+    g.append(...marks)
+    return g
+}
+
 // For marks drawn at a place across the line, `at` from its start (0) to its
 // end (1): the rects with the edges the line has itself, which the box it
 // scrolls in may have cut, without the lines where that place is out of view.
@@ -310,10 +347,11 @@ export class Overlayer {
             // below (readest/readest#7853). Keep each rect to its span's box.
             // pdf.js sets `data-main-rotation` on every text layer it renders,
             // so a book's own `textLayer` class is left alone.
-            const box = startContainer.nodeType === Node.TEXT_NODE
-                ? startContainer.parentElement
-                    ?.closest('.textLayer[data-main-rotation] span')?.getBoundingClientRect()
+            const run = startContainer.nodeType === Node.TEXT_NODE
+                ? startContainer.parentElement?.closest('.textLayer[data-main-rotation] span')
                 : null
+            const box = run?.getBoundingClientRect()
+            const turn = run ? getTurn(run) : 0
             const { floated, letter } = box || startContainer.nodeType !== Node.TEXT_NODE
                 ? {} : floatOf(startContainer, subRange.startOffset)
             // WebKit gives the space that ends a wrapped word a rect of its own
@@ -323,6 +361,7 @@ export class Overlayer {
                 const whole = scaled(box ? intersect(textRect, box) : textRect)
                 const tag = floated ?? (i === 0 ? letter : undefined)
                 if (tag) whole.float = tag
+                if (turn) whole.turn = turn
                 const rect = frame ? intersect(whole, frame) : whole
                 whole.page = pageOf(root, rect)
                 if (!frame) {
@@ -383,6 +422,7 @@ export class Overlayer {
         return []
     }
     static underline(rects, options = {}) {
+        if (isTurned(rects)) return drawTurned(Overlayer.underline, rects, options)
         const { color = 'red', width: strokeWidth = 2, padding = 0, writingMode } = options
         rects = onLine(rects, writingMode, 1)
         const g = createSVGElement('g')
@@ -407,6 +447,7 @@ export class Overlayer {
         return g
     }
     static strikethrough(rects, options = {}) {
+        if (isTurned(rects)) return drawTurned(Overlayer.strikethrough, rects, options)
         const { color = 'red', width: strokeWidth = 2, writingMode } = options
         rects = onLine(rects, writingMode, .5)
         const g = createSVGElement('g')
@@ -434,6 +475,7 @@ export class Overlayer {
     // trough. Each half wave is a quadratic curve (`q`, then `t` mirrors it),
     // starting and ending on the centre line, so the pieces of a line meet.
     static squiggly(rects, options = {}) {
+        if (isTurned(rects)) return drawTurned(Overlayer.squiggly, rects, options)
         const { color = 'red', width: strokeWidth = 2, padding = 0, writingMode } = options
         rects = onLine(rects, writingMode, 1)
         const g = createSVGElement('g')
@@ -466,6 +508,7 @@ export class Overlayer {
     // A dashed line along the same edge as `underline`. The stroke is set as a
     // style, not an attribute, so `color` may be a CSS variable.
     static dashedUnderline(rects, options = {}) {
+        if (isTurned(rects)) return drawTurned(Overlayer.dashedUnderline, rects, options)
         const { color = 'red', width: strokeWidth = 1, padding = 0, writingMode,
             opacity = 1, dash = [strokeWidth * 2, strokeWidth * 2] } = options
         rects = onLine(rects, writingMode, 1)
@@ -489,6 +532,7 @@ export class Overlayer {
         return g
     }
     static highlight(rects, options = {}) {
+        if (isTurned(rects)) return drawTurned(Overlayer.highlight, rects, options)
         const {
             color = 'red',
             padding = 0,
