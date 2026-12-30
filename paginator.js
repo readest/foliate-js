@@ -1901,7 +1901,7 @@ class View {
         // Font-ready callbacks can run while a preload yields between phases.
         // Its range and page geometry are not initialized until first render.
         if (!this.document?.documentElement || this.document !== this.#loadedDoc) return
-        if (this.beforeExpand?.() === false) return
+        if (!this.#column && this.beforeExpand?.() === false) return
         const { documentElement } = this.document
         if (this.#column) {
             const side = this.#pagesDown ? 'height' : 'width'
@@ -1930,6 +1930,8 @@ class View {
                 this.#zoom, rootRect.width, rootRect.height, bodyRect.width, bodyRect.height,
                 this.#breakTargets.length ? startColumn + lead : 0])
             if (resized && key === this.#expandedKey) return
+            // Asked only now: with nothing to lay out there is no finger to wait for
+            if (this.beforeExpand?.() === false) return
             this.#expandedKey = key
             let measured = this.#measured.find(m => m.key === key)
             if (!measured) {
@@ -2299,7 +2301,7 @@ export class Paginator extends HTMLElement {
     #loadSettled = null // resolves when the next adjacent section load settles
     #settleLoad = null
     #stabilizing = false // true while #display is stabilizing layout
-    #resizing = false // true while render() gives every view the page's new size
+    #layingOut = false // true while render() lays every view out right away
     #rendered = false // true after first #display completes
     #lastLayout = null // cached layout from the last #beforeRender call
     #columnGap = null // px; set by `column-gap`, overrides the centre gap of a spread
@@ -2985,11 +2987,11 @@ export class Paginator extends HTMLElement {
                 // In more columns #layOutViewsAfter keeps the page
                 place = before && (keepPage || this.columnCount < 2) ? this.#pagePlace() : null
                 // A turn or a finger moving the page can't have it shift under
-                // them: lay the view out once they are done. A page of a new
-                // size doesn't wait for a finger: at the old size the view holds
-                // a broken number of pages, and an iPad tells the end of a touch
-                // that dragged a selection handle only once the next one starts.
-                if (before && (this.#isAnimating || this.#busy && !this.#resizing)) {
+                // them: lay the view out once they are done. render() doesn't
+                // wait: at the old size the view holds a broken number of pages,
+                // and an iPad tells the end of a touch that dragged a selection
+                // handle only once the next one starts.
+                if (before && this.#busy && !this.#layingOut) {
                     view.relayout ??= this.#whenIdle().then(() => {
                         view.relayout = null
                         if (this.#views.get(index) !== view) return
@@ -3510,20 +3512,24 @@ export class Paginator extends HTMLElement {
         this.#cancelPagePreview?.()
         if (this.#views.size === 0) return
         this.#flushRelocate()
-        const primaryView = this.#primaryView
-        if (!primaryView) return
+        if (!this.#primaryView) return
         // a resize can land while a navigation is still stabilizing
         const stabilizing = this.#stabilizing
         this.#stabilizing = true
+        const lastLayout = JSON.stringify(this.#lastLayout)
         const layout = this.#beforeRender({
             vertical: this.#verticalText,
             rtl: this.#textRTL,
         })
-        this.#resizing = true
+        const changed = JSON.stringify(layout) !== lastLayout
+        if (changed) this.#landTurn()
+        const primaryView = this.#primaryView
+        // Only a turn that goes on, in the same layout, holds the views before it
+        this.#layingOut = changed || !this.#isAnimating
         for (const [, view] of this.#views) {
             if (view.document) view.render(layout)
         }
-        this.#resizing = false
+        this.#layingOut = false
         // Scroll synchronously to prevent visible layout shift during resize.
         // RAF deferral is only needed for initial display and mode switches
         // (handled by #display), not for resize re-renders.
@@ -4484,6 +4490,8 @@ export class Paginator extends HTMLElement {
         if (this.#vtFinishing === drag) return
         this.#vtFinishing = drag
         const { transition, offset, startPosition, style, forward } = drag
+        const finalPosition = commit ? offset : startPosition
+        Object.assign(drag, { targetOffset: finalPosition, reason: 'snap' })
         const { size } = this
         const id = ++this.#slideTurnId
         this.#isAnimating = true
@@ -4511,7 +4519,7 @@ export class Paginator extends HTMLElement {
                 }
                 if (id !== this.#slideTurnId) return
                 // Restore the pre-turn page under the overlay, then drop it.
-                this.containerPosition = startPosition
+                if (!drag.landed) this.containerPosition = startPosition
                 this.dispatchEvent(new CustomEvent('layered-turn-state', {
                     detail: { phase: 'cancelled', style, forward, committed: false },
                 }))
@@ -4528,14 +4536,16 @@ export class Paginator extends HTMLElement {
             if (id !== this.#slideTurnId) return
             this.#vtCleanup()
             this.#isAnimating = false
-            const finalPosition = commit ? offset : startPosition
-            this.containerPosition = finalPosition
-            this.#scrollBounds = [
-                finalPosition,
-                this.atStart ? 0 : size,
-                this.atEnd ? 0 : size,
-            ]
-            this.#afterScroll('snap')
+            if (drag.landed) this.#scrollToAnchor(this.#anchor)
+            else {
+                this.containerPosition = finalPosition
+                this.#scrollBounds = [
+                    finalPosition,
+                    this.atStart ? 0 : size,
+                    this.atEnd ? 0 : size,
+                ]
+                this.#afterScroll('snap')
+            }
             this.dispatchEvent(new CustomEvent('layered-turn-state', {
                 detail: { phase: 'finished', style, forward, committed: commit },
             }))
@@ -4846,6 +4856,21 @@ export class Paginator extends HTMLElement {
         this.#bgAnimContext = null
         return anim
     }
+    // A turn in flight goes to an offset of the layout it started in. Before
+    // that layout changes, land it, so that its page is the one kept. A slide
+    // or curl plays on over the page, and leaves it where it is by then.
+    #landTurn() {
+        if (this.scrolled) return
+        if (this.#vtDrag) this.#rejectLayeredGesture(this.#touchState)
+        const turn = this.#interruptScrollAnim('abort')
+            ?? this.#vtProgrammatic ?? this.#vtFinishing
+        if (!turn || turn.landed) return
+        turn.landed = true
+        // The page's new size can reach past the end of the old strip
+        this.#container.style.setProperty('--_last-page-padding', `${this.size}px`)
+        this.containerPosition = turn.targetOffset
+        this.#afterScroll(turn.reason)
+    }
     // Finish a push turn that a touch took over and let go of without
     // dragging it anywhere.
     #resumeInterruptedTurn() {
@@ -4857,6 +4882,7 @@ export class Paginator extends HTMLElement {
     }
     #trackScrollAnim(anim, id, offset, reason) {
         const { size } = this
+        anim.reason = reason
         this.#activeScrollAnim = anim
         return anim.promise.then(interrupted => {
             // The animation put the scroll offset where it landed.
@@ -5067,14 +5093,15 @@ export class Paginator extends HTMLElement {
         this.#isAnimating = true
         this.#settleDrag(true)
         this.#vtSetup(style, forward)
+        const active = { targetOffset: offset, reason }
         const transition = document.startViewTransition(() => {
-            this.containerPosition = offset
+            if (!active.landed) this.containerPosition = offset
             if (!this.scrolled) {
                 this.#bgAnimContext = null
                 this.#replaceBackground()
             }
         })
-        const active = { transition, id }
+        active.transition = transition
         this.#vtProgrammatic = active
         try {
             try {
@@ -5085,6 +5112,7 @@ export class Paginator extends HTMLElement {
             if (id !== this.#slideTurnId) return
             this.#vtCleanup()
             this.#isAnimating = false
+            if (active.landed) return await this.#scrollToAnchor(this.#anchor)
             // A neighbor view finishing its load mid-transition re-anchors the
             // container to the stale pre-turn anchor; re-assert the destination
             // like the push animation does at its end.
