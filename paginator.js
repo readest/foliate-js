@@ -972,6 +972,9 @@ class View {
     #breakTargets = []
     // Blank pages, possibly half of one, before the content: see expand()
     #lead = 0
+    // The page of a spread (0 the first) that the last expand() started the
+    // text on, paginated
+    textSide = null
     // How far the content runs along the pages, as `expand()` measured it, with what that depends
     // on (`key`): the last few, as a load measures a section before and after `expand()` sizes its
     // root. Measuring takes the boxes of all the section's text, a few hundred ms on an e-ink
@@ -994,6 +997,9 @@ class View {
     relayout = null
     // The anchor a jump started a spread at (#startSpreadAtTarget)
     spreadTarget = null
+    // The page the reader turned back to, where a spread starts again after
+    // each new style or size until they turn on (#pairFromPage)
+    spreadStart = null
     #endLoad = null
     constructor({ container, onExpand, beforeExpand, onFonts, spread, pageCache }) {
         this.container = container
@@ -1987,6 +1993,7 @@ class View {
             // than a spread sits in the middle of it (readest#6676)
             const center = count > 1 && pageSpread === 'center' && !continued
             this.#lead = lead + (center && pageCount < count ? (count - pageCount) / 2 : 0)
+            this.textSide = (startColumn + this.leadPages) % count
             let columns = center
                 ? Math.ceil((startColumn + lead + pageCount) / count) * count - startColumn
                 : lead + pageCount
@@ -2195,6 +2202,7 @@ export class Paginator extends HTMLElement {
     #marginBottom = 0
     #marginRight = 0
     #anchor = 0 // anchor view to a fraction (0-1), Range, or Element
+    #turnedTo = null // the last #anchor that is the page of a turn or scroll
     #anchoredAt = null
     #locked = false // while true, prevent any further navigation
     #turns = null // the turn holding the lock, and the turn kept to follow it
@@ -2909,15 +2917,70 @@ export class Paginator extends HTMLElement {
         }
     }
     // The views #preloadPrev loaded in front of the others, each with the
-    // column of a spread it ends on: the one the text after it started on.
-    // Each keeps that through a restyle, which can change the side of a
-    // spread it would end on: moving the page by a column instead could
-    // turn it onto the section before.
+    // column of a spread it ends on: the one the text after it starts on.
+    // Each keeps that when it gets another number of pages: moving the page
+    // by a column instead could turn it onto the section before.
     #endColumns = new Map()
     // The page of a spread (0 the first) that the text of a view a jump laid
     // out alone starts on (#startSpreadAtTarget). It stays there as the
     // sections before the view load.
     #textSides = new Map()
+    // Before a new style or size, which gives the views other numbers of
+    // pages. The ones after the page in view go on from each other's end. So
+    // does the one it is in, if loaded in front: it needn't end where the next
+    // one started, and its spreads can start at the page the reader turned to.
+    #pairFromPage() {
+        const index = this.#primaryIndex
+        const view = this.#primaryView
+        for (const sides of [this.#endColumns, this.#textSides])
+            for (const i of sides.keys()) if (i > index) sides.delete(i)
+        if (view?.textSide == null || !this.#endColumns.delete(index)
+            || !this.#pairsFreely(index)) return
+        this.#textSides.set(index, view.textSide)
+        if (this.#anchor === this.#turnedTo
+            && this.#viewOfAnchor(this.#anchor)?.view === view) view.spreadStart = this.#anchor
+    }
+    // Once views got other numbers of pages, start a spread at `spreadStart`
+    // and close the gaps between them. One loaded in front still ends on the
+    // side of a spread that the text after it starts on (#endColumns), but
+    // starts on another, after a blank page. The view before it ends there
+    // then, and so on to the first, the only one to start with blank pages.
+    #pairPages() {
+        if (this.scrolled || this.columnCount < 2 || this.#relayingOut) return
+        const pairs = this.#sortedViews.map(([, view], i, views) =>
+            ({ view, before: views[i - 1] })).slice(1).reverse()
+        const isApart = ({ view, before: [index] }) => view.textSide != null
+            && this.#endColumns.has(index) && this.#endColumns.get(index) !== view.textSide
+        const startsSpread = () => this.#anchor === this.#primaryView?.spreadStart
+        if (!pairs.some(isApart)
+            && !(startsSpread() && this.#sideOf(this.#primaryIndex, this.#anchor))) return
+        // As a view before the page waits to lay out (#createView)
+        if (this.#busy && !this.#resizing) {
+            this.#whenIdle().then(() => this.#pairPages())
+            return
+        }
+        const place = this.#pagePlace()
+        const pages = this.#primaryView?.textPages
+        this.#pairFromPage()
+        // What reflowed one view can have reflowed the others too
+        this.#layOutViewsAfter(-1)
+        this.#relayingOut = true
+        try {
+            if (startsSpread()) this.#startSpreadAt(this.#primaryIndex, this.#anchor)
+            for (const pair of pairs) if (isApart(pair)) {
+                const [index, view] = pair.before
+                this.#endColumns.set(index, pair.view.textSide)
+                view.expand()
+            }
+        } finally {
+            this.#relayingOut = false
+        }
+        this.#layOutViewsAfter(-1)
+        this.#padLastPage()
+        if (startsSpread()) this.#scrollToAnchor(this.#anchor)
+        // If the primary view itself reflowed, it went to its anchor (onExpand)
+        else if (place && this.#primaryView.textPages === pages) this.#restorePage(place)
+    }
     // A view that changed its number of pages moves every later view's start
     // and so the side of a spread each later page falls on: lay those out
     // again, in order (#viewSpread)
@@ -3014,6 +3077,7 @@ export class Paginator extends HTMLElement {
                 this.#layOutViewsAfter(index)
                 this.#padLastPage()
                 if (place) this.#restorePage(place)
+                if (!this.#resizing) this.#pairPages()
                 // The primary view, or one before it, reflowed: what the
                 // last relocate measured may no longer be on the page.
                 if (index <= this.#primaryIndex) this.#relocatedAt = this.#anchorRelocatedAt = null
@@ -3515,6 +3579,7 @@ export class Paginator extends HTMLElement {
         // a resize can land while a navigation is still stabilizing
         const stabilizing = this.#stabilizing
         this.#stabilizing = true
+        this.#pairFromPage()
         const layout = this.#beforeRender({
             vertical: this.#verticalText,
             rtl: this.#textRTL,
@@ -3523,6 +3588,9 @@ export class Paginator extends HTMLElement {
         for (const [, view] of this.#views) {
             if (view.document) view.render(layout)
         }
+        // Each was laid out after views that still had the old size
+        this.#layOutViewsAfter(-1)
+        this.#pairPages()
         this.#resizing = false
         // Scroll synchronously to prevent visible layout shift during resize.
         // RAF deferral is only needed for initial display and mode switches
@@ -5537,7 +5605,7 @@ export class Paginator extends HTMLElement {
                     - this.#textColumn(this.#primaryIndex))
                 this.#anchor = view.textPages > 1
                     ? Math.max(0, Math.min(1, page / (view.textPages - 1))) : 0
-            } else this.#anchor = range
+            } else this.#anchor = this.#turnedTo = range
         }
         // A fraction is elsewhere in a section that grew: take the text there.
         const text = typeof this.#anchor === 'number' ? range : this.#anchor
@@ -5632,26 +5700,34 @@ export class Paginator extends HTMLElement {
         const view = this.#views.get(index)
         if (this.scrolled || count < 2 || !view || this.#views.size > 1
             || this.noPreload || this.noContinuousScroll
-            || this.#viewSpread(index).pageSpread) return
-        const prev = this.#adjacentIndex(-1, index)
-        if (prev == null || this.sections[prev].pageSpread === 'center') return
+            || !this.#pairsFreely(index)) return
         view.spreadTarget = anchor
         this.#startSpreadAt(index, anchor)
+    }
+    // Whether which of its pages pair up depends on the sections before it
+    #pairsFreely(index) {
+        const prev = this.#adjacentIndex(-1, index)
+        return prev != null && this.sections[prev].pageSpread !== 'center'
+            && !this.#viewSpread(index).pageSpread
+    }
+    // The page of a spread (0 the first) that `anchor` is on in a view, or
+    // null where it has no box
+    #sideOf(index, anchor) {
+        const rects = uncollapse(anchor)?.getClientRects?.()
+        const rect = rects && pageRect(rects)
+        if (!rect) return null
+        const columnOf = offset => Math.floor(offset / (this.size / this.columnCount) + 0.01)
+        return (columnOf(this.#getViewOffset(index))
+            + columnOf(this.#getRectMapper(this.#views.get(index))(rect).left)) % this.columnCount
     }
     // Turn the spreads by the pages between the one `anchor` is on and the
     // first of its spread, in the sections already loaded before it too
     #startSpreadAt(index, anchor) {
         const count = this.columnCount
-        const view = this.#views.get(index)
-        const rects = uncollapse(anchor)?.getClientRects?.()
-        const rect = rects && pageRect(rects)
-        if (!rect) return
-        const columnOf = offset => Math.floor(offset / (this.size / count) + 0.01)
-        const start = columnOf(this.#getViewOffset(index))
-        const side = (start + columnOf(this.#getRectMapper(view)(rect).left)) % count
+        const side = this.#sideOf(index, anchor)
         if (!side) return
         const turned = column => (column + count - side) % count
-        this.#textSides.set(index, turned(start + view.leadPages))
+        this.#textSides.set(index, turned(this.#views.get(index).textSide))
         for (const [i, column] of this.#endColumns) this.#endColumns.set(i, turned(column))
         for (const [i, each] of this.#sortedViews) if (i <= index) each.expand()
     }
@@ -5880,8 +5956,11 @@ export class Paginator extends HTMLElement {
             }
             startBefore = isPrepend ? this.#renderedStart : 0
             // It ends on the side of a spread the text after it starts on,
-            // which a spine spread property already keeps
-            if (keepPage && !this.#viewSpread(firstIndex).pageSpread)
+            // which a spine spread property already keeps. A `center` section
+            // fills its spreads: that text keeps its own blank pages.
+            const { pageSpread, continued } = this.#viewSpread(index)
+            if (keepPage && !this.#viewSpread(firstIndex).pageSpread
+                && !(pageSpread === 'center' && !continued))
                 this.#endColumns.set(index, this.#views.get(firstIndex).leadPages)
             const place = keepPage ? this.#pagePlace() : null
             const view = this.#createView(index, keepPage)
@@ -6606,6 +6685,7 @@ export class Paginator extends HTMLElement {
     }
     setStyles(styles) {
         this.#styles = styles
+        this.#pairFromPage()
         // In scrolled mode onExpand leaves the scroll offset alone, so a
         // restyle that reflows the text (a font size change) would keep the
         // offset and lose the text in view. Re-anchor to it once reflowed.
