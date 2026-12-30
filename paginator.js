@@ -1352,6 +1352,11 @@ class View {
         this.#finishColumns(availableWidth, availableHeight)
     }
     #finishColumns(availableWidth, availableHeight) {
+        // expand() left the root at the old page's size: lay the columns out,
+        // and count them, at the new one
+        const { style } = this.document.documentElement
+        const side = this.#pagesDown ? 'height' : 'width'
+        if (style[side]) style[side] = `${this.#size / this.#columnCount}px`
         this.setImageSize(availableWidth, availableHeight)
         this.#demoteUnfragmentableBoxes(availableWidth, availableHeight)
         // a break the new styles no longer apply mustn't keep its spacers
@@ -2294,6 +2299,7 @@ export class Paginator extends HTMLElement {
     #loadSettled = null // resolves when the next adjacent section load settles
     #settleLoad = null
     #stabilizing = false // true while #display is stabilizing layout
+    #resizing = false // true while render() gives every view the page's new size
     #rendered = false // true after first #display completes
     #lastLayout = null // cached layout from the last #beforeRender call
     #columnGap = null // px; set by `column-gap`, overrides the centre gap of a spread
@@ -2979,8 +2985,11 @@ export class Paginator extends HTMLElement {
                 // In more columns #layOutViewsAfter keeps the page
                 place = before && (keepPage || this.columnCount < 2) ? this.#pagePlace() : null
                 // A turn or a finger moving the page can't have it shift under
-                // them: lay the view out once they are done
-                if (before && this.#busy) {
+                // them: lay the view out once they are done. A page of a new
+                // size doesn't wait for a finger: at the old size the view holds
+                // a broken number of pages, and an iPad tells the end of a touch
+                // that dragged a selection handle only once the next one starts.
+                if (before && (this.#isAnimating || this.#busy && !this.#resizing)) {
                     view.relayout ??= this.#whenIdle().then(() => {
                         view.relayout = null
                         if (this.#views.get(index) !== view) return
@@ -3510,9 +3519,11 @@ export class Paginator extends HTMLElement {
             vertical: this.#verticalText,
             rtl: this.#textRTL,
         })
+        this.#resizing = true
         for (const [, view] of this.#views) {
             if (view.document) view.render(layout)
         }
+        this.#resizing = false
         // Scroll synchronously to prevent visible layout shift during resize.
         // RAF deferral is only needed for initial display and mode switches
         // (handled by #display), not for resize re-renders.
