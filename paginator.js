@@ -992,6 +992,8 @@ class View {
     // While the container puts off laying the rendered view out (its
     // `beforeExpand` returned false), settles once it has
     relayout = null
+    // The anchor a jump started a spread at (#startSpreadAtTarget)
+    spreadTarget = null
     #endLoad = null
     constructor({ container, onExpand, beforeExpand, onFonts, spread, pageCache }) {
         this.container = container
@@ -3044,6 +3046,9 @@ export class Paginator extends HTMLElement {
                 if (this.scrolled || this.#primaryIndex !== index
                     || this.#views.get(index) !== view || this.#anchoredAt == null
                     || Math.abs(this.containerPosition - this.#anchoredAt) >= 1) return
+                // The spread the jump started there may start a page before it now
+                if (this.columnCount > 1 && this.#anchor === view.spreadTarget)
+                    this.#startSpreadAt(index, this.#anchor)
                 // A jump under way goes to its place once it is laid out (#anchoredHere)
                 this.#relocatedAt = this.#anchorRelocatedAt = null
                 if (!this.#stabilizing) this.#scrollToAnchor(this.#anchor)
@@ -5619,14 +5624,25 @@ export class Paginator extends HTMLElement {
             || this.#viewSpread(index).pageSpread) return
         const prev = this.#adjacentIndex(-1, index)
         if (prev == null || this.sections[prev].pageSpread === 'center') return
+        view.spreadTarget = anchor
+        this.#startSpreadAt(index, anchor)
+    }
+    // Turn the spreads by the pages between the one `anchor` is on and the
+    // first of its spread, in the sections already loaded before it too
+    #startSpreadAt(index, anchor) {
+        const count = this.columnCount
+        const view = this.#views.get(index)
         const rects = uncollapse(anchor)?.getClientRects?.()
         const rect = rects && pageRect(rects)
         if (!rect) return
-        const side = Math.floor(this.#getRectMapper(view)(rect).left
-            / (this.size / count) + 0.01) % count
+        const columnOf = offset => Math.floor(offset / (this.size / count) + 0.01)
+        const start = columnOf(this.#getViewOffset(index))
+        const side = (start + columnOf(this.#getRectMapper(view)(rect).left)) % count
         if (!side) return
-        this.#textSides.set(index, count - side)
-        view.expand()
+        const turned = column => (column + count - side) % count
+        this.#textSides.set(index, turned(start + view.leadPages))
+        for (const [i, column] of this.#endColumns) this.#endColumns.set(i, turned(column))
+        for (const [i, each] of this.#sortedViews) if (i <= index) each.expand()
     }
     // `count` is the jump's #goToCount: a jump made since goes where it was asked to
     async #display(promise, count) {
