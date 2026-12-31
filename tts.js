@@ -225,18 +225,19 @@ const getFragmentWithMarks = (range, textWalker, nodeFilter, granularity) => {
     markDocument ??= document.implementation.createHTMLDocument('')
     const fragment = markDocument.importNode(range.cloneContents(), true)
 
-    // the space that getSegmenter() counts, for the voice
-    const lineStarts = textWalker(fragment, (strs, makeRange, nodes) => {
-        const isLineStart = getLineStarts(nodes)
-        return nodes.filter((_, i) => isLineStart[i])
-    }, nodeFilter)
-    for (const node of lineStarts) node.before(' ')
-
     // we need ranges on both the original document (for highlighting)
     // and the document fragment (for inserting marks)
     // so unfortunately need to do it twice, as you can't copy the ranges
     const entries = [...textWalker(range, segmenter, nodeFilter)]
-    const fragmentEntries = [...textWalker(fragment, segmenter, nodeFilter)]
+    let fragmentNodes = []
+    const fragmentEntries = [...textWalker(fragment, (strs, makeRange, nodes) => {
+        fragmentNodes = nodes
+        return segmenter(strs, makeRange, nodes)
+    }, nodeFilter)]
+
+    // the space that getSegmenter() counts, for the voice
+    const isLineStart = getLineStarts(fragmentNodes)
+    fragmentNodes.filter((_, i) => isLineStart[i]).forEach(node => node.before(' '))
 
     for (const [name, range] of fragmentEntries) {
         const mark = document.createElement('foliate-mark')
