@@ -73,5 +73,5 @@ export const textWalker = function* (x, func, filterFunc) {
         range.setEnd(nodes[endIndex], endOffset)
         return range
     }
-    for (const match of func(strs, makeRange)) yield match
+    for (const match of func(strs, makeRange, nodes)) yield match
 }

@@ -87,11 +87,38 @@ const relocateTrailingOpeners = rawSegments => {
     return segments
 }
 
+// Scripts set without spaces between words, and their punctuation
+const CJK = '\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\u3000-\\u303F\\uFF00-\\uFFEF'
+const cjkAtEnd = new RegExp(`[${CJK}]$`, 'u')
+const cjkAtStart = new RegExp(`^[${CJK}]`, 'u')
+
+// A <br> is not read, and a book needs no space beside it: the last word of a
+// line ran into the first of the next (Chapter One<br>The Storm). Returns
+// whether the text before each node needs a space to end in. The lines of a PDF
+// (pdf.js marks each <br> as presentational) are joined in joinPDFLines().
+const getLineStarts = nodes => {
+    const isBreak = node => node.localName === 'br' && node.getAttribute('role') !== 'presentation'
+    const walker = nodes[0]?.ownerDocument.createTreeWalker(nodes[0].getRootNode(),
+        NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT | NodeFilter.SHOW_CDATA_SECTION)
+    if (walker) walker.currentNode = nodes[0]
+    return nodes.map((node, i) => {
+        if (!i) return false
+        let broken = false
+        while (walker.nextNode() && walker.currentNode !== node) broken ||= isBreak(walker.currentNode)
+        const before = nodes[i - 1].nodeValue
+        return broken && !/[\s\-‐\u00AD]$/.test(before) && !/^\s/.test(node.nodeValue)
+            && !cjkAtEnd.test(before) && !cjkAtStart.test(node.nodeValue)
+    })
+}
+
 const getSegmenter = (lang, granularity = 'word') => {
     const segmenter = new Intl.Segmenter(lang || undefined, { granularity })
     const granularityIsWord = granularity === 'word'
     const continuesInNext = getAbbreviationTest(lang)
-    return function* (strs, makeRange) {
+    return function* (texts, makeRange, nodes) {
+        // The space counts as part of the text before it, and no range has it
+        const isLineStart = getLineStarts(nodes)
+        const strs = texts.map((text, i) => isLineStart[i + 1] ? text + ' ' : text)
         const str = strs.join('').replace(/\r\n/g, '  ').replace(/\r/g, ' ').replace(/\n/g, ' ')
         let name = 0
         let strIndex = -1
@@ -126,7 +153,8 @@ const getSegmenter = (lang, granularity = 'word') => {
             const endIndex = strIndex
             const endOffset = end - (sum - strs[strIndex].length) + 1
             yield [(name++).toString(),
-                makeRange(startIndex, startOffset, endIndex, endOffset)]
+                makeRange(startIndex, startOffset,
+                    endIndex, Math.min(endOffset, texts[endIndex].length))]
         }
     }
 }
@@ -204,6 +232,13 @@ const getFragmentWithMarks = (range, textWalker, nodeFilter, granularity) => {
     markDocument ??= document.implementation.createHTMLDocument('')
     const fragment = markDocument.importNode(range.cloneContents(), true)
 
+    // the space that getSegmenter() counts, for the voice
+    const lineStarts = textWalker(fragment, (strs, makeRange, nodes) => {
+        const isLineStart = getLineStarts(nodes)
+        return nodes.filter((_, i) => isLineStart[i])
+    }, nodeFilter)
+    for (const node of lineStarts) node.before(' ')
+
     // we need ranges on both the original document (for highlighting)
     // and the document fragment (for inserting marks)
     // so unfortunately need to do it twice, as you can't copy the ranges
@@ -225,8 +260,8 @@ const rangeIsEmpty = range => !range.toString().trim()
 // is read whole. An element, not a text node, so it survives the copy that
 // receives the marks.
 const LINE_HYPHEN = 'foliate-line-hyphen'
-// Scripts set without spaces between words, and their punctuation
-const NO_SPACE = '[\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}\\u3000-\\u303F\\uFF00-\\uFFEF]'
+// Korean has spaces, but a printed line can end within a word
+const NO_SPACE = `[${CJK}\\p{Script=Hangul}]`
 const noSpaceAtEnd = new RegExp(`${NO_SPACE}$`, 'u')
 const noSpaceAtStart = new RegExp(`^${NO_SPACE}`, 'u')
 
