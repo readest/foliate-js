@@ -2162,7 +2162,11 @@ export class Paginator extends HTMLElement {
         'no-preload', 'no-background', 'no-continuous-scroll', 'end-page',
     ]
     #root = this.attachShadow({ mode: 'open' })
-    #observer = new ResizeObserver(() => this.render())
+    #trimmedSize = null
+    #observer = new ResizeObserver(() => {
+        // Not again for the size this very layout trimmed the page to
+        if (this.#trimmedSize !== this.size) this.render()
+    })
     #top
     #background
     #container
@@ -3402,6 +3406,24 @@ export class Paginator extends HTMLElement {
         if (!ctx) return
         this.#paintPaginatedBackground(ctx, atPosition)
     }
+    // Browsers scroll to whole pixels only. On a page a fraction of a pixel
+    // longer, each section added before it moved its text (readest#10199), so
+    // that fraction goes to the margin.
+    #trimToWholePixels(vertical, flow) {
+        const { style } = this.#container
+        style.margin = ''
+        this.#trimmedSize = null
+        if (flow === 'scrolled') return
+        // WebKit scrolls to whole CSS pixels at any ratio
+        const ratio = Number.isInteger(devicePixelRatio) ? 1 : devicePixelRatio
+        const { width, height } = this.#container.getBoundingClientRect()
+        const pixels = (vertical ? height : width) * ratio
+        const extra = pixels - Math.floor(pixels + 0.01)
+        // A little more, as layout rounds the margin down to 1/64 pixel
+        if (extra <= 0.01) return
+        style[vertical ? 'marginBottom' : 'marginRight'] = `${(extra + 0.005) / ratio}px`
+        this.#trimmedSize = this.size
+    }
     #beforeRender({ vertical: verticalText, rtl: documentRTL }) {
         const flow = this.getAttribute('flow')
         const hostRect = this.getBoundingClientRect()
@@ -3493,6 +3515,7 @@ export class Paginator extends HTMLElement {
             this.#top.style.setProperty('--_gap-cap-extra', '0px')
         }
 
+        this.#trimToWholePixels(vertical, flow)
         const { width, height } = this.#container.getBoundingClientRect()
         const size = vertical ? height : width
 
