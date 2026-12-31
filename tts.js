@@ -1,3 +1,5 @@
+import { BREAK, CJK, isSpaceAtBreak } from './line-breaks.js'
+
 const NS = {
     XML: 'http://www.w3.org/XML/1998/namespace',
     SSML: 'http://www.w3.org/2001/10/synthesis',
@@ -88,26 +90,17 @@ const relocateTrailingOpeners = rawSegments => {
 }
 
 // Scripts set without spaces between words, and their punctuation
-const CJK = '\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\u3000-\\u303F\\uFF00-\\uFFEF'
-const cjkAtEnd = new RegExp(`[${CJK}]$`, 'u')
-const cjkAtStart = new RegExp(`^[${CJK}]`, 'u')
-
-// A <br> is not read, and a book needs no space beside it: the last word of a
-// line ran into the first of the next (Chapter One<br>The Storm). Returns
-// whether the text before each node needs a space to end in. The lines of a PDF
-// (pdf.js marks each <br> as presentational) are joined in joinPDFLines().
+// Whether the text before each node needs a space to end in, for a <br>
 const getLineStarts = nodes => {
-    const isBreak = node => node.localName === 'br' && node.getAttribute('role') !== 'presentation'
     const walker = nodes[0]?.ownerDocument.createTreeWalker(nodes[0].getRootNode(),
         NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT | NodeFilter.SHOW_CDATA_SECTION)
     if (walker) walker.currentNode = nodes[0]
     return nodes.map((node, i) => {
         if (!i) return false
         let broken = false
-        while (walker.nextNode() && walker.currentNode !== node) broken ||= isBreak(walker.currentNode)
-        const before = nodes[i - 1].nodeValue
-        return broken && !/[\s\-‐\u00AD]$/.test(before) && !/^\s/.test(node.nodeValue)
-            && !cjkAtEnd.test(before) && !cjkAtStart.test(node.nodeValue)
+        while (walker.nextNode() && walker.currentNode !== node)
+            broken ||= !!walker.currentNode.matches?.(BREAK)
+        return broken && isSpaceAtBreak(nodes[i - 1].nodeValue, node.nodeValue)
     })
 }
 
