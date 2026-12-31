@@ -2165,7 +2165,9 @@ export class Paginator extends HTMLElement {
     #trimmedSize = null
     #observer = new ResizeObserver(() => {
         // Not again for the size this very layout trimmed the page to
-        if (this.#trimmedSize !== this.size) this.render()
+        const { width, height } = this.#container.getBoundingClientRect()
+        if (this.#trimmedSize?.width !== width || this.#trimmedSize.height !== height)
+            this.render()
     })
     #top
     #background
@@ -3422,7 +3424,7 @@ export class Paginator extends HTMLElement {
         // A little more, as layout rounds the margin down to 1/64 pixel
         if (extra <= 0.01) return
         style[vertical ? 'marginBottom' : 'marginRight'] = `${(extra + 0.005) / ratio}px`
-        this.#trimmedSize = this.size
+        this.#trimmedSize = this.#container.getBoundingClientRect()
     }
     #beforeRender({ vertical: verticalText, rtl: documentRTL }) {
         const flow = this.getAttribute('flow')
