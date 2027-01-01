@@ -2078,13 +2078,12 @@ class View {
                 // flows with the same column layout as the original document.
                 const htmlWrapper = doc.createElement('div')
                 htmlWrapper.style.cssText = doc.documentElement.style.cssText
-                // expand() constrains documentElement's page-axis dimension to one
-                // page size (width for horizontal, height for vertical).  Override
-                // with the full scroll dimension so all columns are rendered.
-                if (this.#pagesDown)
-                    htmlWrapper.style.height = `${doc.documentElement.scrollHeight}px`
-                else
-                    htmlWrapper.style.width = `${doc.documentElement.scrollWidth}px`
+                // Exactly as large as the original, fractions included, or lines
+                // could break elsewhere. scrollWidth and scrollHeight are rounded.
+                const { width, height } = doc.defaultView.getComputedStyle(doc.documentElement)
+                // The pages after the first overflow documentElement, which clips
+                // them itself but not here, so show them.
+                Object.assign(htmlWrapper.style, { width, height, overflow: 'visible' })
                 htmlWrapper.append(doc.body.cloneNode(true))
                 return htmlWrapper
             },
