@@ -1,3 +1,5 @@
+import { BREAK, CJK, isSpaceAtBreak } from './line-breaks.js'
+
 const NS = {
     XML: 'http://www.w3.org/XML/1998/namespace',
     SSML: 'http://www.w3.org/2001/10/synthesis',
@@ -87,11 +89,29 @@ const relocateTrailingOpeners = rawSegments => {
     return segments
 }
 
+// Scripts set without spaces between words, and their punctuation
+// Whether the text before each node needs a space to end in, for a <br>
+const getLineStarts = nodes => {
+    const walker = nodes[0]?.ownerDocument.createTreeWalker(nodes[0].getRootNode(),
+        NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT | NodeFilter.SHOW_CDATA_SECTION)
+    if (walker) walker.currentNode = nodes[0]
+    return nodes.map((node, i) => {
+        if (!i) return false
+        let broken = false
+        while (walker.nextNode() && walker.currentNode !== node)
+            broken ||= !!walker.currentNode.matches?.(BREAK)
+        return broken && isSpaceAtBreak(nodes[i - 1].nodeValue, node.nodeValue)
+    })
+}
+
 const getSegmenter = (lang, granularity = 'word') => {
     const segmenter = new Intl.Segmenter(lang || undefined, { granularity })
     const granularityIsWord = granularity === 'word'
     const continuesInNext = getAbbreviationTest(lang)
-    return function* (strs, makeRange) {
+    return function* (texts, makeRange, nodes) {
+        // The space counts as part of the text before it, and no range has it
+        const isLineStart = getLineStarts(nodes)
+        const strs = texts.map((text, i) => isLineStart[i + 1] ? text + ' ' : text)
         const str = strs.join('').replace(/\r\n/g, '  ').replace(/\r/g, ' ').replace(/\n/g, ' ')
         let name = 0
         let strIndex = -1
@@ -126,7 +146,8 @@ const getSegmenter = (lang, granularity = 'word') => {
             const endIndex = strIndex
             const endOffset = end - (sum - strs[strIndex].length) + 1
             yield [(name++).toString(),
-                makeRange(startIndex, startOffset, endIndex, endOffset)]
+                makeRange(startIndex, startOffset,
+                    endIndex, Math.min(endOffset, texts[endIndex].length))]
         }
     }
 }
@@ -208,7 +229,15 @@ const getFragmentWithMarks = (range, textWalker, nodeFilter, granularity) => {
     // and the document fragment (for inserting marks)
     // so unfortunately need to do it twice, as you can't copy the ranges
     const entries = [...textWalker(range, segmenter, nodeFilter)]
-    const fragmentEntries = [...textWalker(fragment, segmenter, nodeFilter)]
+    let fragmentNodes = []
+    const fragmentEntries = [...textWalker(fragment, (strs, makeRange, nodes) => {
+        fragmentNodes = nodes
+        return segmenter(strs, makeRange, nodes)
+    }, nodeFilter)]
+
+    // the space that getSegmenter() counts, for the voice
+    const isLineStart = getLineStarts(fragmentNodes)
+    fragmentNodes.filter((_, i) => isLineStart[i]).forEach(node => node.before(' '))
 
     for (const [name, range] of fragmentEntries) {
         const mark = document.createElement('foliate-mark')
@@ -225,8 +254,8 @@ const rangeIsEmpty = range => !range.toString().trim()
 // is read whole. An element, not a text node, so it survives the copy that
 // receives the marks.
 const LINE_HYPHEN = 'foliate-line-hyphen'
-// Scripts set without spaces between words, and their punctuation
-const NO_SPACE = '[\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}\\u3000-\\u303F\\uFF00-\\uFFEF]'
+// Korean has spaces, but a printed line can end within a word
+const NO_SPACE = `[${CJK}\\p{Script=Hangul}]`
 const noSpaceAtEnd = new RegExp(`${NO_SPACE}$`, 'u')
 const noSpaceAtStart = new RegExp(`^${NO_SPACE}`, 'u')
 
