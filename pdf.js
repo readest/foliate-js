@@ -389,6 +389,8 @@ export const setupPanningEvents = (doc) => {
     }
 
     container.onpointerdown = (e) => {
+        // See `.blank` in the page's style
+        if (e.pointerType === 'touch') container.classList.add('pressing')
         const selection = doc.getSelection()
         const hasTextSelection = selection && selection.toString().length > 0
 
@@ -482,6 +484,8 @@ export const setupPanningEvents = (doc) => {
         const selection = doc.getSelection()
         const active = isPointerSelecting || (!!selection && !selection.isCollapsed)
         container.classList.toggle('selecting', active)
+        // Not once the finger is lifted: iOS can pick the word just after that
+        if (selection && !selection.isCollapsed) container.classList.remove('pressing')
         const end = container.querySelector('.endOfContent')
         if (!end) return
         if (!active || !selection?.rangeCount) {
@@ -1523,6 +1527,8 @@ const render = async (page, doc, zoom, pageColors, signal) => {
             return
         }
         built.building = false
+        for (const span of container.querySelectorAll('span'))
+            if (!span.textContent.trim()) span.classList.add('blank')
         if (parts) {
             doc.documentElement.toggleAttribute('data-page-parts', true)
             const { width, height } = getPartsSize(parts, 1)
@@ -1629,6 +1635,15 @@ const renderPage = async (page, getImageBlob, signal) => {
         }
         ${textLayerBuilderCSS}
         ${annotationLayerBuilderCSS}
+        /* A justified line can have each word and each space in a run of its own.
+           iOS then takes the word under a finger to start with the line. It finds
+           the word when the spaces can't be selected (readest #10300). They can
+           again once there is a selection, whose text would lack them. */
+        @supports (-webkit-touch-callout: none) {
+            .textLayer.pressing > .blank {
+                -webkit-user-select: none;
+            }
+        }
         /* The text and links of a page shown in parts go past its own box, and
            the space between them has to take a drag there too. */
         [data-page-parts] :is(.textLayer, .annotationLayer) {
