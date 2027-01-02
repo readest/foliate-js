@@ -1637,6 +1637,13 @@ const renderPage = async (page, getImageBlob, signal) => {
             position: fixed;
             inset: 0;
         }
+        /* A turned layer is transformed, which keeps the cover inside it. */
+        .textLayer.selecting:not([data-main-rotation="0"]) {
+            overflow: visible;
+        }
+        .textLayer.selecting:not([data-main-rotation="0"]) .endOfContent {
+            inset: -1px;
+        }
         /* The text and links of a page shown in parts go past its own box, and
            the space between them has to take a drag there too. */
         [data-page-parts] :is(.textLayer, .annotationLayer) {
