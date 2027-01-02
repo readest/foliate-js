@@ -1629,6 +1629,14 @@ const renderPage = async (page, getImageBlob, signal) => {
         }
         ${textLayerBuilderCSS}
         ${annotationLayerBuilderCSS}
+        /* The text layer is rounded down to whole pixels and clips what is in
+           it. The strip it leaves at the page's edges is not text, and on iOS a
+           handle dragged over it selected from the top of the page instead
+           (readest #10300). Fixed, the cover takes the whole page. */
+        .textLayer.selecting .endOfContent {
+            position: fixed;
+            inset: 0;
+        }
         /* The text and links of a page shown in parts go past its own box, and
            the space between them has to take a drag there too. */
         [data-page-parts] :is(.textLayer, .annotationLayer) {
