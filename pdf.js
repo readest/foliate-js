@@ -388,8 +388,16 @@ export const setupPanningEvents = (doc) => {
         return window
     }
 
+    // See `.blank` in the page's style. iOS can pick the pressed word just after
+    // the finger is lifted, and nothing tells that it won't.
+    let pressEnd
+    const endPress = () => {
+        pressEnd = setTimeout(() => container.classList.remove('pressing'), 300)
+    }
+    container.onpointercancel = endPress
+
     container.onpointerdown = (e) => {
-        // See `.blank` in the page's style
+        clearTimeout(pressEnd)
         container.classList.toggle('pressing', e.pointerType !== 'mouse')
         const selection = doc.getSelection()
         const hasTextSelection = selection && selection.toString().length > 0
@@ -484,8 +492,6 @@ export const setupPanningEvents = (doc) => {
         const selection = doc.getSelection()
         const active = isPointerSelecting || (!!selection && !selection.isCollapsed)
         container.classList.toggle('selecting', active)
-        // Not once the finger is lifted: iOS can pick the word just after that
-        if (selection && !selection.isCollapsed) container.classList.remove('pressing')
         const end = container.querySelector('.endOfContent')
         if (!end) return
         if (!active || !selection?.rangeCount) {
@@ -521,6 +527,7 @@ export const setupPanningEvents = (doc) => {
     doc.addEventListener('selectionchange', syncSelecting)
 
     container.onpointerup = () => {
+        endPress()
         if (isPanning) {
             isPanning = false
             scrollParent = null
@@ -542,6 +549,7 @@ export const setupPanningEvents = (doc) => {
 
     doc.addEventListener('selectionchange', () => {
         const selection = doc.getSelection()
+        if (selection && !selection.isCollapsed) container.classList.remove('pressing')
         if (selection && selection.toString().length > 0) {
             container.style.cursor = 'text'
         } else if (!isPanning) {
