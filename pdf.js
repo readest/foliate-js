@@ -392,6 +392,7 @@ export const setupPanningEvents = (doc) => {
     // the finger is lifted, and nothing tells that it won't.
     let pressEnd
     const endPress = () => {
+        clearTimeout(pressEnd)
         pressEnd = setTimeout(() => container.classList.remove('pressing'), 300)
     }
     container.onpointercancel = endPress
