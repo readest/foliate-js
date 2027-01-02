@@ -390,7 +390,7 @@ export const setupPanningEvents = (doc) => {
 
     container.onpointerdown = (e) => {
         // See `.blank` in the page's style
-        if (e.pointerType === 'touch') container.classList.add('pressing')
+        container.classList.toggle('pressing', e.pointerType !== 'mouse')
         const selection = doc.getSelection()
         const hasTextSelection = selection && selection.toString().length > 0
 
