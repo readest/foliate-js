@@ -2826,8 +2826,10 @@ export class Paginator extends HTMLElement {
         const splits = this.#splits
         this.sections = book.sections.flatMap((section, spine) => {
             this.#firstUnit[spine] = this.#units.length
-            const count = section.size > CHUNK_THRESHOLD && section.loadContent
-                ? Math.ceil(section.size / CHUNK_SIZE) : 1
+            // `sourceSize`: its bytes in the file, when `size` counts less of it
+            const sourceSize = section.sourceSize ?? section.size
+            const count = sourceSize > CHUNK_THRESHOLD && section.loadContent
+                ? Math.ceil(sourceSize / CHUNK_SIZE) : 1
             if (count === 1) {
                 this.#units.push({ spine, chunk: 0, count })
                 return [section]
