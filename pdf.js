@@ -502,7 +502,7 @@ export const setupPanningEvents = (doc) => {
                 while (anchor && anchor !== container && !anchor.previousSibling)
                     anchor = anchor.parentNode
                 anchor = anchor === container ? null : anchor?.previousSibling
-            } while (anchor && !anchor.childNodes.length)
+            } while (anchor && (anchor === end || !anchor.childNodes.length))
         }
         // Next to the line, not among its words, where it would be scaled
         anchor = anchor?.closest?.('.textLayer span') ?? anchor
@@ -1566,6 +1566,10 @@ const render = async (page, doc, zoom, pageColors, signal) => {
         // https://github.com/mozilla/pdf.js/blob/642b9a5ae67ef642b9a8808fd9efd447e8c350e2/web/text_layer_builder.js#L105-L107
         const endOfContent = document.createElement('div')
         endOfContent.className = 'endOfContent'
+        // iOS selects an element without children as one thing. An end of the
+        // selection in this one, which is as large as the page, highlighted the
+        // whole page and made the handle as tall (readest #10300).
+        endOfContent.append(document.createElement('wbr'))
         container.append(endOfContent)
     }
 
