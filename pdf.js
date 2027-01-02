@@ -388,7 +388,18 @@ export const setupPanningEvents = (doc) => {
         return window
     }
 
+    // See `.blank` in the page's style. iOS can pick the pressed word just after
+    // the finger is lifted, and nothing tells that it won't.
+    let pressEnd
+    const endPress = () => {
+        clearTimeout(pressEnd)
+        pressEnd = setTimeout(() => container.classList.remove('pressing'), 300)
+    }
+    container.onpointercancel = endPress
+
     container.onpointerdown = (e) => {
+        clearTimeout(pressEnd)
+        container.classList.toggle('pressing', e.pointerType !== 'mouse')
         const selection = doc.getSelection()
         const hasTextSelection = selection && selection.toString().length > 0
 
@@ -517,6 +528,7 @@ export const setupPanningEvents = (doc) => {
     doc.addEventListener('selectionchange', syncSelecting)
 
     container.onpointerup = () => {
+        endPress()
         if (isPanning) {
             isPanning = false
             scrollParent = null
@@ -538,6 +550,7 @@ export const setupPanningEvents = (doc) => {
 
     doc.addEventListener('selectionchange', () => {
         const selection = doc.getSelection()
+        if (selection && !selection.isCollapsed) container.classList.remove('pressing')
         if (selection && selection.toString().length > 0) {
             container.style.cursor = 'text'
         } else if (!isPanning) {
@@ -1523,6 +1536,8 @@ const render = async (page, doc, zoom, pageColors, signal) => {
             return
         }
         built.building = false
+        for (const span of container.querySelectorAll('span'))
+            if (!span.textContent.trim()) span.classList.add('blank')
         if (parts) {
             doc.documentElement.toggleAttribute('data-page-parts', true)
             const { width, height } = getPartsSize(parts, 1)
@@ -1633,6 +1648,15 @@ const renderPage = async (page, getImageBlob, signal) => {
         }
         ${textLayerBuilderCSS}
         ${annotationLayerBuilderCSS}
+        /* A justified line can have each word and each space in a run of its own.
+           iOS then takes the word under a finger to start with the line. It finds
+           the word when the spaces can't be selected (readest #10300). They can
+           again once there is a selection, whose text would lack them. */
+        @supports (-webkit-touch-callout: none) {
+            .textLayer.pressing > .blank {
+                -webkit-user-select: none;
+            }
+        }
         /* The text layer is rounded down to whole pixels and clips what is in
            it. The strip it leaves at the page's edges is not text, and on iOS a
            handle dragged over it selected from the top of the page instead
