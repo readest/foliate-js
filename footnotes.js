@@ -154,7 +154,7 @@ const extractFootnote = (doc, anchor) => {
 
 const hasLocalBacklink = (note, reference, section, targetHref) => {
     const sourceHref = reference.getAttribute('href')
-    if (!note.matches('p') || !sourceHref?.startsWith('#') || !section?.resolveHref) return false
+    if (!note.matches('p') || !sourceHref || !section?.resolveHref) return false
     if (section.resolveHref(sourceHref) !== targetHref) return false
     // Some books place the return anchor immediately before the numbered link.
     let previous = reference.previousSibling
@@ -164,9 +164,7 @@ const hasLocalBacklink = (note, reference, section, targetHref) => {
     if (previous?.matches?.('a[id]:not([href])') && !previous.textContent.trim()) ids.push(previous.id)
     const targetPath = targetHref.split('#')[0]
     return Array.from(note.querySelectorAll('a[href]')).some(a => {
-        const href = a.getAttribute('href')
-        if (!href.startsWith('#')) return false
-        const resolved = section.resolveHref(href)
+        const resolved = section.resolveHref(a.getAttribute('href'))
         if (typeof resolved !== 'string') return false
         const [path, fragment] = resolved.split('#')
         return path === targetPath && fragment && ids.includes(fragment)
